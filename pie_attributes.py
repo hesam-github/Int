@@ -86,23 +86,44 @@ def _pack_vector(attrs, selected):
             parts.append(np.array([float(val)], dtype=np.float32))
     return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
 
-def attach_attributes(sequences, index, selected):
-    if not selected:
-        return sequences
-    for seq in sequences:
-        ped_id = str(seq.get('ped_id') or seq.get('id') or '')
-        T = len(seq.get('bbox', []))
+def attach_attributes(beh_seq, index, selected):
+    """Attach selected attribute nodes. Data format is dict-of-lists (same as attach_velocity)."""
+    if not selected or 'bbox' not in beh_seq:
+        return beh_seq
+
+    n_tracks = len(beh_seq['bbox'])
+    ped_ids = beh_seq.get('ped_id', [''] * n_tracks)
+
+    # pre-allocate lists for each selected node
+    node_lists = {k: [] for k in selected}
+
+    for i in range(n_tracks):
+        boxes = beh_seq['bbox'][i]
+        T = len(boxes)
         if T == 0:
+            for k in selected:
+                node_lists[k].append(np.zeros((0, ATTR_SPEC[k]['width']), dtype=np.float32))
             continue
+
+        # ped_id can be a scalar or a nested list/string depending on how sequences were built
+        raw_pid = ped_ids[i]
+        if isinstance(raw_pid, (list, tuple)):
+            raw_pid = raw_pid[0] if raw_pid else ''
+        ped_id = str(raw_pid)
+
         attrs = index.get(ped_id, {})
         vec = _pack_vector(attrs, selected)
+
         offset = 0
         for key in selected:
             w = ATTR_SPEC[key]['width']
             block = np.tile(vec[offset:offset + w], (T, 1))
-            seq[f'{key}_node'] = block.astype(np.float32)
+            node_lists[key].append(block.astype(np.float32))
             offset += w
-    return sequences
+
+    for key in selected:
+        beh_seq[f'{key}_node'] = node_lists[key]
+    return beh_seq
 
 def print_inventory(found_keys):
     print("\n=== ALL discovered attribute keys ===")
