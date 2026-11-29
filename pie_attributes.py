@@ -86,44 +86,40 @@ def _pack_vector(attrs, selected):
             parts.append(np.array([float(val)], dtype=np.float32))
     return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
 
-def attach_attributes(beh_seq, index, selected):
-    """Attach selected attribute nodes. Data format is dict-of-lists (same as attach_velocity)."""
-    if not selected or 'bbox' not in beh_seq:
-        return beh_seq
+def _first_str(x):
+    while isinstance(x, (list, tuple, np.ndarray)):
+        if len(x) == 0:
+            return ''
+        x = x[0]
+    return str(x)
 
-    n_tracks = len(beh_seq['bbox'])
-    ped_ids = beh_seq.get('ped_id', [''] * n_tracks)
 
-    # pre-allocate lists for each selected node
-    node_lists = {k: [] for k in selected}
-
-    for i in range(n_tracks):
-        boxes = beh_seq['bbox'][i]
-        T = len(boxes)
-        if T == 0:
-            for k in selected:
-                node_lists[k].append(np.zeros((0, ATTR_SPEC[k]['width']), dtype=np.float32))
-            continue
-
-        # ped_id can be a scalar or a nested list/string depending on how sequences were built
-        raw_pid = ped_ids[i]
-        if isinstance(raw_pid, (list, tuple)):
-            raw_pid = raw_pid[0] if raw_pid else ''
-        ped_id = str(raw_pid)
-
-        attrs = index.get(ped_id, {})
-        vec = _pack_vector(attrs, selected)
-
-        offset = 0
-        for key in selected:
-            w = ATTR_SPEC[key]['width']
-            block = np.tile(vec[offset:offset + w], (T, 1))
-            node_lists[key].append(block.astype(np.float32))
-            offset += w
-
+def attach_attributes(split, index, selected):
+    """split: dict key -> list over tracks. Adds '<key>_node': list of (T, width)."""
+    if not selected:
+        return split
+    id_key = next((k for k in ('pid', 'ped_id', 'ped_ids', 'id') if k in split), None)
+    if id_key is None:
+        raise KeyError('no pedestrian-id key in split; keys: %s' % sorted(split.keys()))
+    out = dict(split)
     for key in selected:
-        beh_seq[f'{key}_node'] = node_lists[key]
-    return beh_seq
+        out[f'{key}_node'] = []
+    missing = []
+    for i in range(len(split['bbox'])):
+        pid = _first_str(split[id_key][i])
+        attrs = index.get(pid)
+        if attrs is None:
+            missing.append(pid)
+            attrs = {}
+        T = len(split['bbox'][i])
+        for key in selected:
+            vec = _pack_vector(attrs, [key])
+            out[f'{key}_node'].append(np.tile(vec, (T, 1)).astype(np.float32))
+    print('[attributes] id_key=%s  tracks=%d  id not in XML=%d' % (
+        id_key, len(split['bbox']), len(missing)))
+    if missing:
+        print('[attributes] WARNING zero vector used for e.g. %s' % missing[:3])
+    return out
 
 def print_inventory(found_keys):
     print("\n=== ALL discovered attribute keys ===")

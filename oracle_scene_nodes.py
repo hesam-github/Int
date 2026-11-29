@@ -302,6 +302,17 @@ def interactive():
     print('  leave vehicle, sign, station and gesture/look/action/cross out of this run')
 
 
+def attach_splits(train, val, test, pie_path):
+    """Attach cw_node (5) and tl_node (9) to the three split dicts."""
+    index = _index_annotations(pie_path)
+    out = []
+    for name, split in (('train', train), ('val', val), ('test', test)):
+        print('[oracle] split=%s' % name)
+        out.append(attach_tl_cw(split, index))
+    print_class_gap(out[0])
+    return out[0], out[1], out[2]
+
+
 if __name__ == '__main__':
     interactive()
     sys.exit(0)
