@@ -191,6 +191,22 @@ def _build_val(opts, data_opts):
         if not os.path.isfile(scene_path):
             raise RuntimeError(f'scene cache missing, will not build a new one: {scene_path}')
         attach_with_cache('scene', splits, scene_path, attach_scene_family)
+    if 'flow' in offline and opts.get('flow_representation', 'summary') != 'dense':
+        from extra_features import (attach_flow, attach_flow_relative,
+                                    attach_flow_residual_stats, attach_flow_critical)
+        flow_dir = os.path.join(PIE_PATH, 'extra', 'flow')
+        flow_path = os.path.join(
+            cache_dir, f'flow_crit1_{OFFLINE_CACHE_VERSION}_{split_tag}.pkl')
+        if not os.path.isfile(flow_path):
+            raise RuntimeError(f'flow cache missing, will not build a new one: {flow_path}')
+
+        def attach_flow_family(split, verbose):
+            attach_flow(split, flow_dir, verbose=verbose)
+            attach_flow_relative(split, verbose=verbose)
+            attach_flow_residual_stats(split, flow_dir, verbose=verbose)
+            attach_flow_critical(split, flow_dir, verbose=verbose)
+
+        attach_with_cache('flow', splits, flow_path, attach_flow_family)
 
     train, val = apply_balancing_strategy(
         imdb, train, val, opts['balance_mode'], augment_pie_tracks,
@@ -198,6 +214,16 @@ def _build_val(opts, data_opts):
         data_seed=data_seed)
     attach_velocity(val)
     decoder = list(data_opts.get('decoder_input_type') or [])
+    from pie_attributes import ATTR_SPEC, _index_attributes, attach_attributes
+    attrs = [k for k in ATTR_SPEC if ATTR_SPEC[k]['safe'] and k + '_node' in decoder]
+    if attrs:
+        attr_index, _found = _index_attributes(PIE_PATH)
+        val = attach_attributes(val, attr_index, attrs)
+    from pie_scene_nodes import PAPER_ALL, _index_annotations, attach_scene_nodes
+    nodes = [k for k in PAPER_ALL if k in decoder]
+    if nodes:
+        scene_index, _totals = _index_annotations(PIE_PATH)
+        val = attach_scene_nodes(val, scene_index, nodes)
     if 'bbox_branch' in decoder:
         attach_bbox_branch(val)
     return val

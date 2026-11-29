@@ -126,7 +126,9 @@ def _ped_id(sequence, index):
     if 'ped_id' not in sequence:
         return None
     item = sequence['ped_id'][index]
-    if isinstance(item, (list, tuple)):
+    while isinstance(item, (list, tuple)):
+        if not item:
+            return None
         item = item[0]
     return str(item)
 

@@ -106,14 +106,17 @@ def attach_attributes(split, index, selected):
         out[f'{key}_node'] = []
     missing = []
     for i in range(len(split['bbox'])):
-        pid = _first_str(split[id_key][i])
+        pid = _first_str(split[id_key][i]).split('__aug')[0]
         attrs = index.get(pid)
         if attrs is None:
             missing.append(pid)
-            attrs = {}
         T = len(split['bbox'][i])
         for key in selected:
-            vec = _pack_vector(attrs, [key])
+            if attrs is None:
+                # a real zero row; _pack_vector({}) would silently set class 0 (e.g. 'child')
+                vec = np.zeros(ATTR_SPEC[key]['width'], dtype=np.float32)
+            else:
+                vec = _pack_vector(attrs, [key])
             out[f'{key}_node'].append(np.tile(vec, (T, 1)).astype(np.float32))
     print('[attributes] id_key=%s  tracks=%d  id not in XML=%d' % (
         id_key, len(split['bbox']), len(missing)))

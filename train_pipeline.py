@@ -499,36 +499,27 @@ def prepare_data(opts, data_opts, pie_path):
             split.pop('pose_critical', None)
         print("[warning] pose_dyn and pose_critical removed: invalid for augmented copies.")
 
-    from pie_attributes import attach_interactive
-    train, val, test = attach_interactive(train, val, test, pie_path)
-    # velocity is computed from bbox only (no disk reads), so it is always attached
-    # Closest GT crosswalk and traffic light. After balancing, so track
-    # lists stay aligned. Oracle annotation of the current frame only.
-    from oracle_scene_nodes import attach_splits
-    train, val, test = attach_splits(train, val, test, pie_path)
-    # velocity is computed from bbox only (no disk reads), so it is always attached
-    # Closest GT scene box per class, current frame only. After balancing.
-    from pie_scene_nodes import attach_interactive
-    train, val, test = attach_interactive(train, val, test, pie_path)
+    # Human-annotated pedestrian attributes. Answer 'n' unless this is a labelled run.
+    from pie_attributes import attach_interactive as attach_attributes_menu
+    train, val, test = attach_attributes_menu(train, val, test, pie_path)
+
+    # Annotated scene boxes (cw_node, tl_node, ...). ONE source only: pie_scene_nodes.
+    # After balancing, so track lists stay aligned.
+    if opts['balance_mode'] == 'augmentation':
+        print("[warning] augmentation mode: scene-object nodes are SKIPPED "
+              "(object boxes are not augmented together with the bbox).")
+    else:
+        from pie_scene_nodes import attach_interactive as attach_scene_menu
+        train, val, test = attach_scene_menu(train, val, test, pie_path)
 
     # velocity is computed from bbox only (no disk reads), so it is always attached
     from extra_features import attach_velocity, attach_tte
     for split in (train, val, test):
         attach_velocity(split)
     if opts.get('use_tte'):
+        print("[LEAKAGE] tte = frames until the critical point. Ablation only, never a headline run.")
         for split in (train, val, test):
             attach_tte(split, verbose=(split is train))
-    if os.environ.get('PIE_ORACLE_SCENE') == '1':
-        if opts['balance_mode'] == 'augmentation':
-            raise SystemExit('[oracle] cw_node/tl_node are not augmented with the bbox. '
-                             'Use balance_mode none or undersample.')
-        from oracle_scene_nodes import _index_annotations, attach_tl_cw, print_class_gap
-        oracle_index = _index_annotations(pie_path)
-        train = attach_tl_cw(train, oracle_index)
-        val = attach_tl_cw(val, oracle_index)
-        test = attach_tl_cw(test, oracle_index)
-        print_class_gap(train)
-        opts['oracle_scene'] = True
     if opts.get('task') == '3class':
         def _write_three(split):
             built = []
@@ -751,6 +742,11 @@ def choose_run_identity(opts, data, hp, pie_path):
         short_tag = opts['branch_mode'] + '_' + short_tag
     if opts.get('backbone') and opts['backbone'] != 'vgg16':
         short_tag = opts['backbone'] + '_' + short_tag
+
+    leak_inputs = [k for k in ('tte', 'obd_speed', 'gps_speed') if k in decoder_features]
+    if leak_inputs:
+        short_tag = 'LEAK_' + short_tag
+        print(f"[LEAKAGE] decoder inputs {leak_inputs}: leakage-prone run, never a headline result.")
 
     architecture = arch_name
     run_name = interactive_pick_new_run_name(

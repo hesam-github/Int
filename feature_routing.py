@@ -36,6 +36,13 @@ from visual_norm import ChannelStandardize, visual_op_order
 from utils import PIE_IMG_WIDTH, PIE_IMG_HEIGHT
 from visual_norm import ChannelStandardize
 from visual_percentile import PositivePercentileScale
+from static_branch import StaticFirstStep, STATIC_KEYS, add_static_gated
+
+# gated_add only: constant per-track features share ONE gated Dense branch.
+GROUP_STATIC_IN_GATED_ADD = True
+# False: no aux head on the static branch (no direct "predict the label from
+# per-track constants" loss, and the per-head aux weight is unchanged by it).
+STATIC_AUX_HEAD = False
 
 class SliceColumns(tf.keras.layers.Layer):
     def __init__(self, start, end=None, **kwargs):
@@ -137,6 +144,7 @@ CUSTOM_OBJECTS = {
     'ChannelStandardize': ChannelStandardize,
     'Log1p': Log1p,
     'PositivePercentileScale': PositivePercentileScale,
+    'StaticFirstStep': StaticFirstStep,
 }
 from temporal_encoders import CUSTOM_OBJECTS as _TEMPORAL_OBJECTS
 CUSTOM_OBJECTS.update(_TEMPORAL_OBJECTS)
@@ -564,8 +572,12 @@ def build_intention_model(intent):
             residual = core
             gates = []
             gate_names = []
+            static_ranges = []
             for feat_name, start, end in spans:
                 if feat_name == 'bbox':
+                    continue
+                if GROUP_STATIC_IN_GATED_ADD and feat_name in STATIC_KEYS:
+                    static_ranges.append((start, end))
                     continue
                 part = SliceColumns(start, end, name=f'slice_{feat_name}')(dec_in)
                 rel = make_sequence_branch(
@@ -593,6 +605,17 @@ def build_intention_model(intent):
                 names.append('flow_dense')
                 gates.append(gate)
                 gate_names.append('flow_dense')
+            if static_ranges:
+                residual, static_h, static_gate = add_static_gated(
+                    dec_in, core, residual, static_ranges, units,
+                    kernel_regularizer=lstm_kw.get('kernel_regularizer'))
+                gates.append(static_gate)
+                gate_names.append('static')
+                if STATIC_AUX_HEAD:
+                    branches.append(static_h)
+                    names.append('static')
+                print('[config] static branch: %d constant columns -> one gated Dense (no LSTM), '
+                      'aux head=%s' % (sum(b - a for a, b in static_ranges), STATIC_AUX_HEAD))
             hidden = residual
             intent.branch_names = names
             intent.gate_names = gate_names

@@ -2235,6 +2235,11 @@ def interactive_pick_extra_norm():
         print("  ! enter 0 or 1.", flush=True)
 
 BBOX_BRANCH = 'bbox_branch'
+# binary / one-hot / presence-style blocks: z-score inflates rare columns, so the default is 'none'
+NO_ZSCORE_KEYS = {'age_node', 'gender_node', 'intersection_node', 'designated_node',
+                  'signalized_node', 'traffic_direction_node', 'motion_direction_node',
+                  'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node',
+                  'light_color'}
 
 
 def interactive_pick_decoder_features(beh_seq, use_visual=True):
@@ -2252,10 +2257,18 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         'pose_critical': '  -- 16 body ratios from COCO joints; not a sitting/phone label',
         'flow_critical': '  -- 8 leg-vs-torso flow relations; not an action label',
         'scene_critical': '  -- 16 relations to sidewalk / light / sign',
-        'age_node': '  -- age group one-hot (child/young/adult/senior); static demographic',
-        'gender_node': '  -- gender one-hot (n/a/female/male); static demographic',
-        'intersection_node': '  -- intersection type one-hot',
-        'signalized_node': '  -- signalized type one-hot',
+        'age_node': '  -- age group one-hot (child/young/adult/senior); static, human annotation',
+        'gender_node': '  -- gender one-hot (n/a/female/male); static, human annotation',
+        'intersection_node': '  -- intersection type one-hot; static, human annotation',
+        'designated_node': '  -- designated crossing flag; static, human annotation',
+        'signalized_node': '  -- signalized type one-hot; static, human annotation',
+        'traffic_direction_node': '  -- one-way / two-way; static, human annotation',
+        'num_lanes_node': '  -- number of lanes; static, human annotation',
+        'group_size_node': '  -- group size; static, human annotation',
+        'motion_direction_node': '  -- whole-track annotation, may describe frames after the window',
+        'cw_node': '  -- ORACLE: closest annotated crosswalk, current frame',
+        'tl_node': '  -- ORACLE: closest annotated traffic light + lamp state; not with light_color',
+        'tte': '  -- *** LEAKAGE *** frames until the critical point (future). Ablation only',
     }
 
 
@@ -2288,15 +2301,13 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         if key == BBOX_BRANCH:
             note = "  -- separate copy of the raw bbox, its own parallel branch (scaling asked next)"
         elif key in leaky:
-            note = "  -- ego speed, data leakage, do not use for the paper comparison"
+            note = "  -- *** LEAKAGE *** (ego speed, label or future timing): do not use for the paper comparison"
         elif key in human_labels:
             note = "  -- human annotation, NOT available at deployment, NOT comparable to the paper"
         elif key in redundant:
             note = "  -- derived from bbox, redundant"
         elif key in hints:
             note = hints[key]
-        elif key in leaky:
-            note = "  -- *** LEAKAGE WARNING *** do not use (label or future timing)"
         else:
             note = ""
         print(f"  [{i}] +{key}  ({width} numbers per frame){note}", flush=True)
@@ -2361,7 +2372,7 @@ def interactive_pick_feature_norms(decoder_features, global_default='none', feat
                 ('x100', 'multiply by 100'),
                 ('custom', 'multiply by a number you type'),
             ]
-            default_idx = 1 if global_default == 'zscore' else 0
+            default_idx = 0 if key in NO_ZSCORE_KEYS else (1 if global_default == 'zscore' else 0)
 
         print(f"  {key}:{std_txt}", flush=True)
         for i, (name, desc) in enumerate(choices):
