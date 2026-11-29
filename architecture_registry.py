@@ -93,6 +93,41 @@ def interactive_pick_branch_mode(default='static_pool'):
         pass
     print('Invalid choice, using static_pool')
     return 'static_pool'
+
+
+def interactive_pick_branch_grouping():
+    """Only used when branch_mode is gated_add.
+
+    'separate' is the old wiring: one residual LSTM per non-static column.
+    Static keys (age, gender, ...) stay on the single Dense in static_branch.py
+    in every option. Scene-star is optional and is not Scene-STGCN.
+    """
+    print('\n--- gated_add grouping ---')
+    print('  0. separate          old: one LSTM per feature  <-- default')
+    print('  1. flow              concat flow_* summaries into one LSTM')
+    print('  2. pose              concat pose* into one LSTM')
+    print('  3. scene             concat cw/tl/pd/vh/st/sg into one LSTM')
+    print('  4. flow_pose')
+    print('  5. flow_pose_scene')
+    modes = {
+        '': 'separate', '0': 'separate',
+        '1': 'flow', '2': 'pose', '3': 'scene',
+        '4': 'flow_pose', '5': 'flow_pose_scene',
+    }
+    while True:
+        raw = input('[grouping] 0-5 [default: 0 separate]: ').strip()
+        if raw in modes:
+            group_mode = modes[raw]
+            break
+        print('  ! enter 0, 1, 2, 3, 4, or 5.')
+    print('[scene_star] one gated message from each selected scene node into bbox.')
+    print('             Not Scene-STGCN. Default is no, which keeps the old residual LSTMs.')
+    print('             If yes, those scene nodes are NOT also given their own LSTM.')
+    star_raw = input('[scene_star] y/n [default: n]: ').strip().lower()
+    use_star = star_raw in ('y', 'yes')
+    print('[config] BRANCH_GROUP = %s' % group_mode)
+    print('[config] SCENE_STAR   = %s' % use_star)
+    return group_mode, use_star
     
 def interactive_pick_aux_loss(default=0.0):
     """Total weight of the per-branch auxiliary losses. 0 = off (single loss, as before)."""

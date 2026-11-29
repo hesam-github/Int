@@ -124,7 +124,7 @@ def pick_run_options(hp):
 
     from architecture_registry import (
         interactive_pick_architecture, get_architecture_config,
-        interactive_pick_branch_mode,
+        interactive_pick_branch_mode, interactive_pick_branch_grouping,
     )
     if opts['use_visual']:
         opts['architecture'] = interactive_pick_architecture()
@@ -138,9 +138,15 @@ def pick_run_options(hp):
     opts['branch_mode'] = None
     opts.update(branch_visual_encoder=None, branch_visual_hp={},
                 branch_temporal_kind=None, branch_temporal_hp={}, branch_tag=None)
+    opts['branch_group_mode'] = 'separate'
+    opts['use_scene_graph'] = False
     if opts['architecture'] in ('branchattn', 'branchattn_temporal'):
         opts['branch_mode'] = interactive_pick_branch_mode()
         print(f"[config] BRANCH_MODE = {opts['branch_mode']}")
+        if opts['branch_mode'] == 'gated_add':
+            from architecture_registry import interactive_pick_branch_grouping
+            opts['branch_group_mode'], opts['use_scene_graph'] = (
+                interactive_pick_branch_grouping())
         from temporal_encoders import choose_branch_temporal_for_menu
         choose_branch_temporal_for_menu(opts, batch_size=hp['batch_size'])
 
@@ -740,6 +746,10 @@ def choose_run_identity(opts, data, hp, pie_path):
         short_tag = ('VNormLog_' if log_first else 'VNorm_') + short_tag
     if opts.get('branch_mode'):
         short_tag = opts['branch_mode'] + '_' + short_tag
+    if opts.get('branch_group_mode') and opts.get('branch_group_mode') != 'separate':
+        short_tag = opts['branch_group_mode'] + '_' + short_tag
+    if opts.get('use_scene_graph'):
+        short_tag = 'Star_' + short_tag
     if opts.get('backbone') and opts['backbone'] != 'vgg16':
         short_tag = opts['backbone'] + '_' + short_tag
 
@@ -906,6 +916,10 @@ def start_run(opts, hp, data, ident, pie_path):
     model.feature_target = opts.get('feature_target', 'decoder')
     model.fusion = opts.get('fusion', 'pie')
     model.branch_mode = opts.get('branch_mode')  # None for non-branch architectures
+    model.branch_group_mode = opts.get('branch_group_mode', 'separate')
+    model.use_scene_graph = bool(opts.get('use_scene_graph', False))
+    print('[config] branch_group_mode=%s use_scene_graph=%s' % (
+        model.branch_group_mode, model.use_scene_graph))
     model.branch_temporal_kind = opts.get('branch_temporal_kind')
     model.branch_temporal_hp = opts.get('branch_temporal_hp') or {}
     model.branch_visual_encoder = opts.get('branch_visual_encoder')

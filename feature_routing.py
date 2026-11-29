@@ -573,10 +573,20 @@ def build_intention_model(intent):
             gates = []
             gate_names = []
             static_ranges = []
+            group_mode = getattr(intent, 'branch_group_mode', None) or 'separate'
+            use_star = bool(getattr(intent, 'use_scene_graph', False))
+            scene_keys = {
+                'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node',
+            }
+            group_flow = group_mode in ('flow', 'flow_pose', 'flow_pose_scene')
+            group_pose = group_mode in ('pose', 'flow_pose', 'flow_pose_scene')
+            group_scene = (group_mode in ('scene', 'flow_pose_scene')) and not use_star
+            print('[config] gated_add group_mode=%s scene_star=%s' % (
+                group_mode, use_star))
 
-            # grouping related features
             flow_group = []
             pose_group = []
+            scene_group = []
             other_spans = []
             for feat_name, start, end in spans:
                 if feat_name == 'bbox':
@@ -584,10 +594,15 @@ def build_intention_model(intent):
                 if GROUP_STATIC_IN_GATED_ADD and feat_name in STATIC_KEYS:
                     static_ranges.append((start, end))
                     continue
-                if feat_name.startswith('flow_') and feat_name != 'flow_dense':
+                if use_star and feat_name in scene_keys:
+                    scene_group.append((feat_name, start, end))
+                    continue
+                if group_flow and feat_name.startswith('flow_') and feat_name != 'flow_dense':
                     flow_group.append((feat_name, start, end))
-                elif feat_name.startswith('pose'):
+                elif group_pose and feat_name.startswith('pose'):
                     pose_group.append((feat_name, start, end))
+                elif group_scene and feat_name in scene_keys:
+                    scene_group.append((feat_name, start, end))
                 else:
                     other_spans.append((feat_name, start, end))
 
@@ -596,41 +611,60 @@ def build_intention_model(intent):
                 rel = make_sequence_branch(
                     branch_kind, name, part, units, extra_kw, hp=branch_hp,
                     dropout=extra_do, l2_value=intent.reg_value, attention=attn)
-                gate = Dense(1, activation='sigmoid', name=f'gate_{name}')(
-                    Concatenate(name=f'gate_in_{name}')([core, rel]))
-                residual = Add(name=f'add_{name}')([
+                gate = Dense(1, activation='sigmoid', name='gate_%s' % name)(
+                    Concatenate(name='gate_in_%s' % name)([core, rel]))
+                residual = Add(name='add_%s' % name)([
                     residual,
-                    Multiply(name=f'gated_{name}')([gate, rel]),
+                    Multiply(name='gated_%s' % name)([gate, rel]),
                 ])
                 branches.append(rel)
                 names.append(name)
                 gates.append(gate)
                 gate_names.append(name)
 
-            # or not grouping related features
             for feat_name, start, end in other_spans:
-                part = SliceColumns(start, end, name=f'slice_{feat_name}')(dec_in)
+                part = SliceColumns(start, end, name='slice_%s' % feat_name)(dec_in)
                 _add_branch(part, feat_name)
 
-            # if flow's > 1 kind of flow
-            if len(flow_group) > 1:
-                parts = [SliceColumns(s, e, name=f'slice_{n}')(dec_in) for n, s, e in flow_group]
-                combined = Concatenate(name='flow_group_cat')(parts)
-                _add_branch(combined, 'flow_group')
-            elif flow_group:
-                n, s, e = flow_group[0]
-                part = SliceColumns(s, e, name=f'slice_{n}')(dec_in)
-                _add_branch(part, n)
+            def _add_concat_group(group, group_name):
+                if len(group) > 1:
+                    parts = [
+                        SliceColumns(start, end, name='slice_%s' % feat_name)(dec_in)
+                        for feat_name, start, end in group
+                    ]
+                    combined = Concatenate(name='%s_cat' % group_name)(parts)
+                    print('[config] %s concatenated: %s' % (
+                        group_name, [item[0] for item in group]))
+                    _add_branch(combined, group_name)
+                elif group:
+                    feat_name, start, end = group[0]
+                    part = SliceColumns(start, end, name='slice_%s' % feat_name)(dec_in)
+                    _add_branch(part, feat_name)
 
-            # grouping like pose
-            if len(pose_group) > 1:
-                parts = [SliceColumns(s, e, name=f'slice_{n}')(dec_in) for n, s, e in pose_group]
-                combined = Concatenate(name='pose_group_cat')(parts)
-                _add_branch(combined, 'pose_group')
-            elif pose_group:
-                n, s, e = pose_group[0]
-                part = SliceColumns(s, e, name=f'slice_{n}')(dec_in)
-                _add_branch(part, n)
+            if group_flow:
+                _add_concat_group(flow_group, 'flow_group')
+            if group_pose:
+                _add_concat_group(pose_group, 'pose_group')
+            if group_scene and not use_star:
+                _add_concat_group(scene_group, 'scene_group')
+
+            if use_star:
+                if not scene_group:
+                    print('[warning] scene_star is on but no cw/tl/pd/vh/st/sg '
+                          'column was selected. Star branch skipped.')
+                else:
+                    from scene_star import StarGraphStep
+                    scene_parts = [
+                        SliceColumns(start, end, name='slice_%s' % feat_name)(dec_in)
+                        for feat_name, start, end in scene_group
+                    ]
+                    graph_seq = StarGraphStep(
+                        units, n_nodes=1 + len(scene_parts), name='scene_star')(
+                        [bbox] + scene_parts)
+                    print('[config] scene_star center=bbox neighbors=%s' % (
+                        [item[0] for item in scene_group],))
+                    _add_branch(graph_seq, 'scene_star')
+
             if flow_seq is not None:
                 rel = make_sequence_branch(
                     branch_kind, 'flow_dense', flow_seq, units, extra_kw, hp=branch_hp,
@@ -659,8 +693,9 @@ def build_intention_model(intent):
             intent.gate_names = gate_names
             if gates:
                 attn_weights = Concatenate(axis=1, name='gate_stack')(gates)
-                print(f'[config] gated_add: core always kept; {len(gates)} independent residual gates')
-                print(f'[config] gated_add: branch_kind={branch_kind} temporal_attention={attn}')
+                print('[config] gated_add: core always kept; %d independent residual gates' % len(gates))
+                print('[config] gated_add: branch_kind=%s temporal_attention=%s' % (
+                    branch_kind, attn))
                 print('[warning] gates are independent sigmoids, not a softmax. '
                       'A gate near 0 drops only its own residual. The core stays.')
                 if not attn and branch_kind == 'lstm':
