@@ -499,12 +499,14 @@ def prepare_data(opts, data_opts, pie_path):
             split.pop('pose_critical', None)
         print("[warning] pose_dyn and pose_critical removed: invalid for augmented copies.")
 
+    from pie_attributes import attach_interactive
     # velocity is computed from bbox only (no disk reads), so it is always attached
     # Closest GT crosswalk and traffic light. After balancing, so track
     # lists stay aligned. Oracle annotation of the current frame only.
     from oracle_scene_nodes import attach_splits
     train, val, test = attach_splits(train, val, test, pie_path)
 
+    train, val, test = attach_interactive(train, val, test, PIE_PATH)
     # velocity is computed from bbox only (no disk reads), so it is always attached
     # Closest GT scene box per class, current frame only. After balancing.
     from pie_scene_nodes import attach_interactive
