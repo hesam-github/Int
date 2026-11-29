@@ -2199,7 +2199,7 @@ def interactive_pick_pose_scale():
     """How attach_pose writes x,y. Confidence is always left in [0, 1]."""
     options = [
         ('bbox_relative', 'x,y inside the current bbox (about 0..1). Raw bbox then dominates the LSTM.'),
-        ('absolute', 'x,y in image pixels, same units as raw bbox. Also leaks where the person stands.'),
+        ('absolute', 'x,y in image pixels, same units as raw bbox. Standing location is inside these numbers.'),
     ]
     print("\n[pose_scale] bbox stays raw pixels either way.", flush=True)
     print("  A raw feature with a larger range moves the weights more than a 0..1 feature.", flush=True)
@@ -2243,7 +2243,7 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         'image', 'images', 'ped_id', 'pid', 'bbox', BBOX_BRANCH,
         'intention_binary', 'intention_prob', 'intention_3class',
     }
-    leaky = {'obd_speed', 'gps_speed', 'speed'}
+    leaky = {'obd_speed', 'gps_speed'}
     human_labels = {'look', 'action', 'gesture', 'cross'}
     redundant = {'center'}
     hints = {

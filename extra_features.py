@@ -785,7 +785,7 @@ def _res_track_vectors(flow_root, sid, vid, pid):
 def attach_flow_residual_stats(beh_seq, flow_root, key='flow_res', verbose=True):
     """Adds ONE 7-d key (see _res_vector). Needs flow_root/crop_full and flow_root/ped_mask.
     Zero vector with valid flag 0 = missing file, first frame of a track, or empty person mask.
-    Not valid for augmented copies. Contains camera ego-motion cues: leakage-prone configuration."""
+    Not valid for augmented copies. Image-plane flow still contains camera motion."""
     for sub in ('crop_full', 'ped_mask'):
         if not os.path.isdir(os.path.join(flow_root, sub)):
             print(f'[flow_res] {sub} folder missing, {key} not attached')

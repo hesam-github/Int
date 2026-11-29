@@ -500,12 +500,24 @@ def prepare_data(opts, data_opts, pie_path):
         print("[warning] pose_dyn and pose_critical removed: invalid for augmented copies.")
 
     # velocity is computed from bbox only (no disk reads), so it is always attached
+    # velocity is computed from bbox only (no disk reads), so it is always attached
     from extra_features import attach_velocity, attach_tte
     for split in (train, val, test):
         attach_velocity(split)
     if opts.get('use_tte'):
         for split in (train, val, test):
             attach_tte(split, verbose=(split is train))
+    if os.environ.get('PIE_ORACLE_SCENE') == '1':
+        if opts['balance_mode'] == 'augmentation':
+            raise SystemExit('[oracle] cw_node/tl_node are not augmented with the bbox. '
+                             'Use balance_mode none or undersample.')
+        from oracle_scene_nodes import _index_annotations, attach_tl_cw, print_class_gap
+        oracle_index = _index_annotations(pie_path)
+        train = attach_tl_cw(train, oracle_index)
+        val = attach_tl_cw(val, oracle_index)
+        test = attach_tl_cw(test, oracle_index)
+        print_class_gap(train)
+        opts['oracle_scene'] = True
     if opts.get('task') == '3class':
         def _write_three(split):
             built = []
