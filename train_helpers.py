@@ -2243,13 +2243,19 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         'image', 'images', 'ped_id', 'pid', 'bbox', BBOX_BRANCH,
         'intention_binary', 'intention_prob', 'intention_3class',
     }
-    leaky = {'obd_speed', 'gps_speed'}
+    leaky = {'obd_speed', 'gps_speed',
+             'intention_prob_node', 'crossing_node',
+             'crossing_point_node', 'critical_point_node', 'exp_start_point_node'}
     human_labels = {'look', 'action', 'gesture', 'cross'}
     redundant = {'center'}
     hints = {
         'pose_critical': '  -- 16 body ratios from COCO joints; not a sitting/phone label',
         'flow_critical': '  -- 8 leg-vs-torso flow relations; not an action label',
         'scene_critical': '  -- 16 relations to sidewalk / light / sign',
+        'age_node': '  -- age group one-hot (child/young/adult/senior); static demographic',
+        'gender_node': '  -- gender one-hot (n/a/female/male); static demographic',
+        'intersection_node': '  -- intersection type one-hot',
+        'signalized_node': '  -- signalized type one-hot',
     }
 
 
@@ -2289,6 +2295,8 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
             note = "  -- derived from bbox, redundant"
         elif key in hints:
             note = hints[key]
+        elif key in leaky:
+            note = "  -- *** LEAKAGE WARNING *** do not use (label or future timing)"
         else:
             note = ""
         print(f"  [{i}] +{key}  ({width} numbers per frame){note}", flush=True)
