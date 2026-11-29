@@ -573,26 +573,64 @@ def build_intention_model(intent):
             gates = []
             gate_names = []
             static_ranges = []
+
+            # grouping related features
+            flow_group = []
+            pose_group = []
+            other_spans = []
             for feat_name, start, end in spans:
                 if feat_name == 'bbox':
                     continue
                 if GROUP_STATIC_IN_GATED_ADD and feat_name in STATIC_KEYS:
                     static_ranges.append((start, end))
                     continue
-                part = SliceColumns(start, end, name=f'slice_{feat_name}')(dec_in)
+                if feat_name.startswith('flow_') and feat_name != 'flow_dense':
+                    flow_group.append((feat_name, start, end))
+                elif feat_name.startswith('pose'):
+                    pose_group.append((feat_name, start, end))
+                else:
+                    other_spans.append((feat_name, start, end))
+
+            def _add_branch(part, name):
+                nonlocal residual
                 rel = make_sequence_branch(
-                    branch_kind, feat_name, part, units, extra_kw, hp=branch_hp,
+                    branch_kind, name, part, units, extra_kw, hp=branch_hp,
                     dropout=extra_do, l2_value=intent.reg_value, attention=attn)
-                gate = Dense(1, activation='sigmoid', name=f'gate_{feat_name}')(
-                    Concatenate(name=f'gate_in_{feat_name}')([core, rel]))
-                residual = Add(name=f'add_{feat_name}')([
+                gate = Dense(1, activation='sigmoid', name=f'gate_{name}')(
+                    Concatenate(name=f'gate_in_{name}')([core, rel]))
+                residual = Add(name=f'add_{name}')([
                     residual,
-                    Multiply(name=f'gated_{feat_name}')([gate, rel]),
+                    Multiply(name=f'gated_{name}')([gate, rel]),
                 ])
                 branches.append(rel)
-                names.append(feat_name)
+                names.append(name)
                 gates.append(gate)
-                gate_names.append(feat_name)
+                gate_names.append(name)
+
+            # or not grouping related features
+            for feat_name, start, end in other_spans:
+                part = SliceColumns(start, end, name=f'slice_{feat_name}')(dec_in)
+                _add_branch(part, feat_name)
+
+            # if flow's > 1 kind of flow
+            if len(flow_group) > 1:
+                parts = [SliceColumns(s, e, name=f'slice_{n}')(dec_in) for n, s, e in flow_group]
+                combined = Concatenate(name='flow_group_cat')(parts)
+                _add_branch(combined, 'flow_group')
+            elif flow_group:
+                n, s, e = flow_group[0]
+                part = SliceColumns(s, e, name=f'slice_{n}')(dec_in)
+                _add_branch(part, n)
+
+            # grouping like pose
+            if len(pose_group) > 1:
+                parts = [SliceColumns(s, e, name=f'slice_{n}')(dec_in) for n, s, e in pose_group]
+                combined = Concatenate(name='pose_group_cat')(parts)
+                _add_branch(combined, 'pose_group')
+            elif pose_group:
+                n, s, e = pose_group[0]
+                part = SliceColumns(s, e, name=f'slice_{n}')(dec_in)
+                _add_branch(part, n)
             if flow_seq is not None:
                 rel = make_sequence_branch(
                     branch_kind, 'flow_dense', flow_seq, units, extra_kw, hp=branch_hp,
