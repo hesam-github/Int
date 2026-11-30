@@ -2839,6 +2839,65 @@ def print_summary_selected(title, note, metrics_by_split, order=('train', 'val',
             cells.append(f'{value:10.4f}' if isinstance(value, float) else f'{"":>10s}')
         print(f'{key:>18s}  ' + '  '.join(cells))
 
+def print_branch_usefulness(saved, class_gaps=None):
+    """Rank residual branches by how much they helped generalization.
+
+    Reads epoch_metrics.json (aux AUC) and attention_log.json (gate open
+    fraction) that training already writes. Does not change any existing print.
+    class_gaps: optional dict {feature_name: gap} from print_feature_diagnostics.
+    """
+    import json
+    import os
+    metrics_path = os.path.join(saved, 'epoch_metrics.json')
+    gates_path = os.path.join(saved, 'attention_log.json')
+    if not os.path.isfile(metrics_path):
+        print('[usefulness] epoch_metrics.json missing; skipped.')
+        return
+    with open(metrics_path, encoding='utf-8') as fid:
+        rows = json.load(fid)
+    if not rows:
+        print('[usefulness] no epoch rows; skipped.')
+        return
+    best = max(rows, key=lambda r: r.get('val_roc_auc') or r.get('val_auc') or -1.0)
+    epoch = best.get('epoch')
+    print('\n[usefulness] best epoch %s  val_auc=%.4f' % (
+        epoch, best.get('val_roc_auc') or best.get('val_auc') or float('nan')))
+    print('[usefulness] aux AUC is the branch head alone. Gate open is the fraction '
+          'of val windows with sigmoid > 0.5. Neither is the fused model AUC.')
+    aux = {k[len('val_auc_'):]: v for k, v in best.items()
+           if k.startswith('val_auc_') and isinstance(v, (int, float))}
+    gates = {}
+    if os.path.isfile(gates_path):
+        with open(gates_path, encoding='utf-8') as fid:
+            att = json.load(fid)
+        for rec in att:
+            if rec.get('epoch') == epoch and rec.get('kind') == 'gate':
+                for name, open_share in zip(rec.get('names', []), rec.get('open_share', [])):
+                    gates[name] = open_share
+    class_gaps = class_gaps or {}
+    ranked = sorted(aux.items(), key=lambda kv: -kv[1])
+    print(f"{'branch':<22}{'aux_auc':>9}{'gate_open':>11}{'gap':>8}  verdict")
+    for name, auc in ranked:
+        open_share = gates.get(name)
+        gap = class_gaps.get(name)
+        open_txt = '   n/a' if open_share is None else '%11.3f' % open_share
+        gap_txt = '   n/a' if gap is None else '%8.3f' % gap
+        if auc != auc:
+            verdict = 'no score'
+        elif auc < 0.55 and (open_share is None or open_share < 0.2):
+            verdict = 'IGNORED (near chance, gate closed)'
+        elif auc < 0.55:
+            verdict = 'NOISE (near chance, gate open)'
+        elif open_share is not None and open_share < 0.2:
+            verdict = 'UNUSED (signal present, gate closed)'
+        elif name in ('scene_star', 'cw_node', 'tl_node') or 'star' in name:
+            verdict = 'USED (oracle presence; specificity risk)'
+        else:
+            verdict = 'USED'
+        print(f"{name:<22}{auc:9.4f}{open_txt}{gap_txt}  {verdict}")
+    print('[usefulness] IGNORED or NOISE branches can be dropped next run. '
+          'UNUSED means the head saw the label but the gate did not pass it.')
+
 def bootstrap_auc_by_group(y_true, y_prob, groups, n_boot=1000, seed=42):
     """
     Cluster bootstrap of ROC-AUC: resamples whole pedestrians (groups),

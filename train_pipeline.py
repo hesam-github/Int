@@ -1036,6 +1036,8 @@ def train_and_report(model, opts, hp, data, paths):
                 os.path.join(saved, 'epoch_metrics.json'),
                 monitor_metric=opts['monitor_metric'],
                 monitor_mode=opts['monitor_mode'])
+        from train_helpers import print_branch_usefulness
+        print_branch_usefulness(saved)
     else:
         print(f"[warning] could not find history.pkl -- checked: "
               f"{paths.get('history_path')} and {os.path.join(saved, 'history.pkl')}")

@@ -1207,6 +1207,16 @@ class PIEIntent(object):
                             print("  val branch AUC")
                             parts = [f"{k}={v:.4f}" for k, v in head_auc.items()]
                             print("  " + " | ".join(parts))
+                            tags = []
+                            for k, v in head_auc.items():
+                                if v != v:
+                                    tags.append('%s=?' % k)
+                                elif v < 0.55:
+                                    tags.append('%s~chance' % k)
+                                elif v >= 0.75:
+                                    tags.append('%s=strong' % k)
+                            if tags:
+                                print('  [branch tag] ' + ' | '.join(tags))
                         if test_m is not None:
                             print()
                             _print_metric_lines("test metrics", test_m)
