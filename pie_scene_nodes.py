@@ -12,7 +12,9 @@ Pedestrian attributes (age, gender, intention_prob) are not written.
 intention_prob is the human label.
 """
 
+import hashlib
 import os
+import pickle
 import sys
 import xml.etree.ElementTree as ET
 
@@ -92,29 +94,55 @@ def _parse_video(xml_path):
     return {'width': width, 'height': height, 'objects': objects, 'labels': labels}
 
 
+def _scene_fingerprint(root):
+    rows = []
+    for dirpath, _dirnames, files in os.walk(root):
+        for fname in sorted(files):
+            if not fname.endswith('_annt.xml'):
+                continue
+            path = os.path.join(dirpath, fname)
+            stat = os.stat(path)
+            rows.append('%s:%d:%d' % (path, int(stat.st_mtime), stat.st_size))
+    return hashlib.md5('\n'.join(rows).encode('utf-8')).hexdigest()[:16]
+
+
 def _index_annotations(pie_path):
     root = os.path.join(pie_path, 'annotations')
     if not os.path.isdir(root):
         raise SystemExit('annotations folder not found: %s' % root)
-    index = {}
-    totals = {}
-    sets = [name for name in sorted(os.listdir(root)) if name.startswith('set')]
-    for set_id in sets:
-        folder = os.path.join(root, set_id)
-        names = [name for name in sorted(os.listdir(folder)) if name.endswith('_annt.xml')]
-        for name in names:
-            vid = name[: -len('_annt.xml')]
-            parsed = _parse_video(os.path.join(folder, name))
-            index[(set_id, vid)] = parsed
-            for label, count in parsed['labels'].items():
-                totals[label] = totals.get(label, 0) + count
-            print('[scene] indexed %s/%s  tracks=%d' % (
-                set_id, vid, len(parsed['objects'])))
+    cache_dir = os.path.join(pie_path, 'data_cache')
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, 'scene_index_%s.pkl' % _scene_fingerprint(root))
+    if os.path.isfile(cache_path):
+        with open(cache_path, 'rb') as handle:
+            payload = pickle.load(handle)
+        index = payload['index']
+        totals = payload['totals']
+        print('[scene] cache hit %s  videos=%d' % (
+            os.path.basename(cache_path), len(index)))
+    else:
+        index = {}
+        totals = {}
+        sets = [name for name in sorted(os.listdir(root)) if name.startswith('set')]
+        for set_id in sets:
+            folder = os.path.join(root, set_id)
+            names = [name for name in sorted(os.listdir(folder)) if name.endswith('_annt.xml')]
+            for name in names:
+                vid = name[: -len('_annt.xml')]
+                parsed = _parse_video(os.path.join(folder, name))
+                index[(set_id, vid)] = parsed
+                for label, count in parsed['labels'].items():
+                    totals[label] = totals.get(label, 0) + count
+                print('[scene] indexed %s/%s  tracks=%d' % (
+                    set_id, vid, len(parsed['objects'])))
+        with open(cache_path, 'wb') as handle:
+            pickle.dump({'index': index, 'totals': totals}, handle,
+                        protocol=pickle.HIGHEST_PROTOCOL)
+        print('[scene] cache saved %s' % cache_path)
     print('[scene] track counts by XML label:')
     for label in sorted(totals):
         print('    %-16s %d' % (label, totals[label]))
     return index, totals
-
 
 def _ids_from_image(path):
     path = str(path).replace('\\', '/')

@@ -615,6 +615,13 @@ def choose_run_identity(opts, data, hp, pie_path):
 
     decoder_features, feature_stds = interactive_pick_decoder_features(
         data['train'], use_visual=use_visual)
+    if 'static_attrs' in decoder_features:
+        from train_helpers import pack_static_attrs
+        members = list(data['train'].get('_static_pack_names') or [])
+        if not members:
+            raise RuntimeError(
+                'static_attrs was selected but _static_pack_names is missing on train')
+        pack_static_attrs(data['train'], data['val'], data['test'], members)
     leaked = [name for name in decoder_features if str(name).startswith('intention_')]
     if leaked:
         raise ValueError(
@@ -747,7 +754,7 @@ def choose_run_identity(opts, data, hp, pie_path):
     if opts.get('branch_mode'):
         short_tag = opts['branch_mode'] + '_' + short_tag
     if opts.get('branch_group_mode') and opts.get('branch_group_mode') != 'separate':
-        short_tag = opts['branch_group_mode'] + '_' + short_tag
+        short_tag = str(opts['branch_group_mode']).replace(',', '+') + '_' + short_tag
     if opts.get('use_scene_graph'):
         short_tag = 'Star_' + short_tag
     if opts.get('backbone') and opts['backbone'] != 'vgg16':

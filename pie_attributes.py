@@ -4,7 +4,9 @@ Interactive attachment of ALL pedestrian attributes from annotations_attributes.
 Leaky attributes are listed with explicit warnings but NEVER attached by default.
 """
 
+import hashlib
 import os
+import pickle
 import xml.etree.ElementTree as ET
 import numpy as np
 
@@ -41,14 +43,35 @@ def _map_text(key, value):
     except (ValueError, TypeError):
         return 0.0
 
+def _attr_fingerprint(attr_root):
+    rows = []
+    for dirpath, _dirnames, files in os.walk(attr_root):
+        for fname in sorted(files):
+            if not fname.endswith('_attributes.xml'):
+                continue
+            path = os.path.join(dirpath, fname)
+            stat = os.stat(path)
+            rows.append('%s:%d:%d' % (path, int(stat.st_mtime), stat.st_size))
+    return hashlib.md5('\n'.join(rows).encode('utf-8')).hexdigest()[:16]
+
+
 def _index_attributes(pie_path):
     attr_root = os.path.join(pie_path, 'annotations_attributes')
+    if not os.path.isdir(attr_root):
+        print("[WARN] annotations_attributes not found at %s" % attr_root)
+        return {}, set()
+    cache_dir = os.path.join(pie_path, 'data_cache')
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(
+        cache_dir, 'attributes_index_%s.pkl' % _attr_fingerprint(attr_root))
+    if os.path.isfile(cache_path):
+        with open(cache_path, 'rb') as handle:
+            payload = pickle.load(handle)
+        print('[attributes] cache hit %s  pedestrians=%d' % (
+            os.path.basename(cache_path), len(payload['index'])))
+        return payload['index'], set(payload['found_keys'])
     index = {}
     found_keys = set()
-    if not os.path.isdir(attr_root):
-        print(f"[WARN] annotations_attributes not found at {attr_root}")
-        return index, found_keys
-
     for setid in sorted(os.listdir(attr_root)):
         set_path = os.path.join(attr_root, setid)
         if not os.path.isdir(set_path):
@@ -69,9 +92,14 @@ def _index_attributes(pie_path):
                     if k in ATTR_SPEC:
                         attrs[k] = _map_text(k, v)
                 index[ped_id] = attrs
-    print(f"[attributes] indexed {len(index)} pedestrians")
+    with open(cache_path, 'wb') as handle:
+        pickle.dump(
+            {'index': index, 'found_keys': sorted(found_keys)},
+            handle, protocol=pickle.HIGHEST_PROTOCOL)
+    print('[attributes] indexed %d pedestrians' % len(index))
+    print('[attributes] cache saved %s' % cache_path)
     return index, found_keys
-
+    
 def _pack_vector(attrs, selected):
     parts = []
     for key in selected:

@@ -98,31 +98,32 @@ def interactive_pick_branch_mode(default='static_pool'):
 def interactive_pick_branch_grouping():
     """Only used when branch_mode is gated_add.
 
-    'separate' is the old wiring: one residual LSTM per non-static column.
-    Static keys (age, gender, ...) stay on the single Dense in static_branch.py
-    in every option. Scene-star is optional and is not Scene-STGCN.
+    Enter keeps the old wiring: one residual LSTM per non-static column.
+    '1,2' groups flow_* into one LSTM and pose* into another LSTM.
+    It does not concatenate flow with pose. Static keys stay on one Dense.
     """
     print('\n--- gated_add grouping ---')
-    print('  0. separate          old: one LSTM per feature  <-- default')
-    print('  1. flow              concat flow_* summaries into one LSTM')
-    print('  2. pose              concat pose* into one LSTM')
-    print('  3. scene             concat cw/tl/pd/vh/st/sg into one LSTM')
-    print('  4. flow_pose')
-    print('  5. flow_pose_scene')
-    modes = {
-        '': 'separate', '0': 'separate',
-        '1': 'flow', '2': 'pose', '3': 'scene',
-        '4': 'flow_pose', '5': 'flow_pose_scene',
-    }
+    print('  0. separate     old: one LSTM per feature  <-- default')
+    print('  1. flow         concat flow_* summaries into ONE LSTM')
+    print('  2. pose         concat pose* into ONE LSTM')
+    print('  3. scene        concat cw/tl/pd/vh/st/sg into ONE LSTM')
+    print('  Several groups are allowed: 1,2 or 1,2,3.')
+    print('  Each number is its own LSTM. 1,2 does not glue flow onto pose.')
+    catalog = {'1': 'flow', '2': 'pose', '3': 'scene'}
     while True:
-        raw = input('[grouping] 0-5 [default: 0 separate]: ').strip()
-        if raw in modes:
-            group_mode = modes[raw]
+        raw = input('[grouping] 0 or a list such as 1,2 [default: 0]: ').strip()
+        if raw in ('', '0'):
+            group_mode = 'separate'
             break
-        print('  ! enter 0, 1, 2, 3, 4, or 5.')
+        parts = [p.strip() for p in raw.split(',') if p.strip()]
+        if parts and all(p in catalog for p in parts):
+            group_mode = ','.join(catalog[p] for p in dict.fromkeys(parts))
+            break
+        print('  ! use 0, or commas of 1, 2, 3. Example: 1,2')
     print('[scene_star] one gated message from each selected scene node into bbox.')
-    print('             Not Scene-STGCN. Default is no, which keeps the old residual LSTMs.')
+    print('             Not Scene-STGCN. Default is no.')
     print('             If yes, those scene nodes are NOT also given their own LSTM.')
+    print('             They must be selected later in the decoder menu (cw_node, tl_node, ...).')
     star_raw = input('[scene_star] y/n [default: n]: ').strip().lower()
     use_star = star_raw in ('y', 'yes')
     print('[config] BRANCH_GROUP = %s' % group_mode)

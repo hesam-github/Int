@@ -578,11 +578,23 @@ def build_intention_model(intent):
             scene_keys = {
                 'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node',
             }
-            group_flow = group_mode in ('flow', 'flow_pose', 'flow_pose_scene')
-            group_pose = group_mode in ('pose', 'flow_pose', 'flow_pose_scene')
-            group_scene = (group_mode in ('scene', 'flow_pose_scene')) and not use_star
-            print('[config] gated_add group_mode=%s scene_star=%s' % (
-                group_mode, use_star))
+            legacy = {
+                'separate': set(),
+                'flow': {'flow'},
+                'pose': {'pose'},
+                'scene': {'scene'},
+                'flow_pose': {'flow', 'pose'},
+                'flow_pose_scene': {'flow', 'pose', 'scene'},
+            }
+            if group_mode in legacy:
+                groups = legacy[group_mode]
+            else:
+                groups = {part.strip() for part in str(group_mode).split(',') if part.strip()}
+            group_flow = 'flow' in groups
+            group_pose = 'pose' in groups
+            group_scene = ('scene' in groups) and not use_star
+            print('[config] gated_add group_mode=%s parsed=%s scene_star=%s' % (
+                group_mode, sorted(groups), use_star))
 
             flow_group = []
             pose_group = []

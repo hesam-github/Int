@@ -2239,8 +2239,55 @@ BBOX_BRANCH = 'bbox_branch'
 NO_ZSCORE_KEYS = {'age_node', 'gender_node', 'intersection_node', 'designated_node',
                   'signalized_node', 'traffic_direction_node', 'motion_direction_node',
                   'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node',
-                  'light_color'}
+                  'light_color', 'static_attrs'}
 
+STATIC_PACK_KEYS = (
+    'age_node', 'gender_node', 'intersection_node', 'designated_node',
+    'signalized_node', 'traffic_direction_node', 'num_lanes_node',
+    'group_size_node', 'motion_direction_node',
+)
+
+FEATURE_EFFECT = {
+    'velocity': 'motion. Possible recall cue if direction is used. Class gap in the last log was ~0.',
+    'pose_dyn': 'body motion. Mild cue for recall, not a scene prior.',
+    'pose': 'body shape. Weak compared with pose_dyn. Distance is already in bbox.',
+    'pose_critical': 'body ratios. Easy to overfit. Not a crossing action.',
+    'flow_ped': 'motion inside the person. More relevant to recall than flow of the whole crop.',
+    'flow_critical': 'leg-vs-torso flow. Recall cue only if the aux AUC stays above the fused model.',
+    'flow_res': 'flow summary. In the last run its aux AUC stayed near 0.53.',
+    'scene_critical': 'segformer relations. Last run aux AUC ~0.71, and fusion did not beat that branch.',
+    'cw_node': 'ORACLE crosswalk. Last train gap on presence ~0.52. Strong positive correlate and a shortcut.',
+    'tl_node': 'ORACLE traffic light. Presence gap ~0.47. Do not also select light_color.',
+    'age_node': 'static. Last gap ~0.03. Unlikely to move recall or specificity.',
+    'gender_node': 'static demographic. Weak. Do not expect crossing recall.',
+    'intersection_node': 'static scene type. Can raise recall at crossing-like intersections and cut specificity there.',
+    'signalized_node': 'static. Largest static gap in the last log (~0.57). Specificity risk, not motion.',
+    'traffic_direction_node': 'static road prior. Moderate gap. Specificity risk.',
+    'num_lanes_node': 'static. Moderate gap. Specificity risk.',
+    'designated_node': 'static designated-crossing flag. Scene prior, not body motion.',
+    'group_size_node': 'static group size. Weak social prior.',
+    'motion_direction_node': 'whole-track label. May describe frames after this window. Do not use in a headline run.',
+}
+
+
+def pack_static_attrs(train, val, test, member_keys):
+    """Concatenate constant attribute nodes into static_attrs on every split."""
+    for split in (train, val, test):
+        missing = [key for key in member_keys if key not in split]
+        if missing:
+            raise KeyError('static pack missing %s' % missing)
+        packed = []
+        for i in range(len(split['bbox'])):
+            cols = [np.asarray(split[key][i], dtype=np.float32) for key in member_keys]
+            packed.append(np.concatenate(cols, axis=1))
+        split['static_attrs'] = packed
+        split['_static_pack_names'] = list(member_keys)
+    width = int(np.asarray(train['static_attrs'][0]).shape[-1])
+    print('[static_pack] %s -> static_attrs width=%d on train/val/test' % (
+        list(member_keys), width))
+    print('[static_pack] one gated Dense, not one LSTM per attribute.')
+    print('[static_pack] effect: track-constant scene/demographic prior. '
+          'May change specificity at a given intersection. Not a within-track recall cue.')
 
 def interactive_pick_decoder_features(beh_seq, use_visual=True):
     feature_stds = print_feature_diagnostics(beh_seq)
@@ -2273,18 +2320,46 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
 
 
     options = []
+    static_rows = []
     for key, value in beh_seq.items():
-        if key in skip or not isinstance(value, (list, tuple)) or len(value) == 0:
+        if key in skip or str(key).startswith('_'):
+            continue
+        if not isinstance(value, (list, tuple)) or len(value) == 0:
             continue
         arr = np.asarray(value[0])
         if arr.size == 0 or not np.issubdtype(arr.dtype, np.number):
             continue
         width = int(arr.shape[-1]) if arr.ndim >= 2 else 1
-        options.append((key, width))
+        if key in STATIC_PACK_KEYS:
+            static_rows.append((key, width))
+        else:
+            options.append((key, width))
+    pack_static = False
+    if len(static_rows) >= 1:
+        member_label = ','.join(key[:-5] if key.endswith('_node') else key
+                                for key, _width in static_rows)
+        print('\n[static_pack] constant attributes attached: %s' % member_label, flush=True)
+        print('  These do not change inside a track.', flush=True)
+        print('  Likely effect: specificity of non-crossers at the same intersection can fall.', flush=True)
+        print('  Unlikely effect: recall from body motion. Age is weak. signalized/intersection are scene priors.', flush=True)
+        print('  [y] one decoder row  static(%s)' % member_label, flush=True)
+        print('  [n] one row per attribute  <-- default', flush=True)
+        pack_raw = input('[static_pack] y/n [default: n]: ').strip().lower()
+        pack_static = pack_raw in ('y', 'yes')
+    if pack_static:
+        beh_seq['_static_pack_names'] = [key for key, _width in static_rows]
+        total = sum(width for _key, width in static_rows)
+        label = 'static(%s)' % ','.join(
+            key[:-5] if key.endswith('_node') else key for key, _width in static_rows)
+        options.append(('static_attrs', total, label))
+        print('[static_pack] decoder menu will offer one row: %s  width=%d' % (
+            label, total), flush=True)
+    else:
+        options.extend(static_rows)
+        beh_seq.pop('_static_pack_names', None)
 
     # Always last, so the numbers of the existing features never move.
     options.append((BBOX_BRANCH, 4))
-
     if use_visual:
         header = "[decoder_features] decoder input = bbox (always) + optional extras:"
         bbox_label = "bbox only  (raw bbox, 4 numbers; plus VGG16 context)"
@@ -2295,11 +2370,21 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         print('[warning] intention_3class is the 3-class LABEL, a one-hot of intention_prob.', flush=True)
         print('          It is not offered as a decoder feature. Feeding it to the LSTM is label leakage.', flush=True)
         print('          The large class gap is the answer itself, not a useful cue.', flush=True)
+    print('\n[effect] notes are mechanisms, not promised gains.', flush=True)
+    print('  motion: may help recall if the body or flow actually changes.', flush=True)
+    print('  scene-prior: constant on the track; can hurt specificity at that place.', flush=True)
+    print('  oracle: ground-truth box of this frame. Strong correlate, not a deployed sensor.', flush=True)
     print(f"\n{header}", flush=True)
     print(f"  [0] {bbox_label}  <-- default", flush=True)
-    for i, (key, width) in enumerate(options, start=1):
+    for i, row in enumerate(options, start=1):
+        key = row[0]
+        width = row[1]
+        shown = row[2] if len(row) == 3 else key
         if key == BBOX_BRANCH:
             note = "  -- separate copy of the raw bbox, its own parallel branch (scaling asked next)"
+        elif key == 'static_attrs':
+            note = ("  -- ONE static vector. scene-prior, not motion. "
+                    "specificity risk at crossing-like intersections; little recall from age/gender")
         elif key in leaky:
             note = "  -- *** LEAKAGE *** (ego speed, label or future timing): do not use for the paper comparison"
         elif key in human_labels:
@@ -2310,7 +2395,10 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
             note = hints[key]
         else:
             note = ""
-        print(f"  [{i}] +{key}  ({width} numbers per frame){note}", flush=True)
+        effect = FEATURE_EFFECT.get(key)
+        if effect:
+            note = note + "  | effect: " + effect
+        print(f"  [{i}] +{shown}  ({width} numbers per frame){note}", flush=True)
 
     while True:
         raw = input("[decoder_features] extra indices, comma-separated (e.g. 1,3) [default: 0]: ").strip()

@@ -6,7 +6,7 @@ from keras.layers import Add, Concatenate, Dense, Dropout, Multiply
 # every '<key>_node' written by pie_attributes.attach_attributes is constant along a track
 STATIC_KEYS = ('age_node', 'gender_node', 'intersection_node', 'designated_node',
                'signalized_node', 'traffic_direction_node', 'num_lanes_node',
-               'group_size_node', 'motion_direction_node')
+               'group_size_node', 'motion_direction_node', 'static_attrs')
 
 
 class StaticFirstStep(tf.keras.layers.Layer):
