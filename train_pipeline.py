@@ -1098,14 +1098,20 @@ def evaluate_run(model, data, saved, paths, history, hp):
     else:
         print('[calibration] skipped. Val was not selected, so the threshold stays 0.5.')
 
-    if all(name in metrics for name in ('train', 'val', 'test')):
-        plot_training_metrics(
-            history, metrics['train'], metrics['val'], metrics['test'], saved,
-            calibrated_metrics=None if calibrated is None else (
-                calibrated['train'], calibrated['val'], calibrated['test']))
-    else:
-        print('[plot] three-split comparison skipped. Loss and epoch curves still use history.')
-        plot_training_metrics(history, None, None, None, saved, calibrated_metrics=None)
+    present = {name: metrics[name] for name in ('train', 'val', 'test') if name in metrics}
+    plot_training_metrics(
+        history,
+        present.get('train'),
+        present.get('val'),
+        present.get('test'),
+        saved,
+        calibrated_metrics=None if calibrated is None else (
+            calibrated.get('train'),
+            calibrated.get('val'),
+            calibrated.get('test')))
+    if len(present) < 3:
+        print('[plot] comparison drawn only for selected splits: %s. '
+              'Loss and epoch curves still use history.' % sorted(present))
 
     note = ('overlap=1. Not comparable to per-epoch numbers '
             '(seq_overlap_rate=%s).' % d_opts['seq_overlap_rate'])

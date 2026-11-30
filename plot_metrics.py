@@ -119,21 +119,29 @@ def plot_epoch_curves(epoch_metrics_path, save_path):
 
 
 def plot_metrics_comparison(train_metrics, val_metrics, test_metrics, save_path, title):
-    splits = ['train', 'val', 'test']
-    split_dicts = [train_metrics, val_metrics, test_metrics]
+    pairs = [
+        ('train', train_metrics),
+        ('val', val_metrics),
+        ('test', test_metrics),
+    ]
+    present = [(name, d) for name, d in pairs if d is not None]
+    if not present:
+        print('[plot_metrics] no split metrics; comparison skipped.')
+        return
 
-    missing = [(s, k) for k, _ in METRIC_KEYS for s, d in zip(splits, split_dicts) if k not in d]
+    missing = [(name, k) for k, _ in METRIC_KEYS
+               for name, d in present if k not in d]
     if missing:
         print(f"[plot_metrics] WARNING -- missing (split, key) pairs, not drawn: {missing}")
 
     n_metrics = len(METRIC_KEYS)
     x = list(range(n_metrics))
-    width = 0.25
+    width = 0.8 / max(len(present), 1)
 
     fig, ax = plt.subplots(figsize=(12, 6))
-    for i, (split_name, d) in enumerate(zip(splits, split_dicts)):
+    for i, (split_name, d) in enumerate(present):
         values = [d.get(key, float('nan')) for key, _ in METRIC_KEYS]
-        offsets = [xi + (i - 1) * width for xi in x]
+        offsets = [xi + (i - (len(present) - 1) / 2.0) * width for xi in x]
         bars = ax.bar(offsets, [0.0 if v != v else v for v in values],
                       width=width, label=split_name)
         ax.bar_label(bars, labels=['' if v != v else f'{v:.3f}' for v in values],
@@ -142,8 +150,9 @@ def plot_metrics_comparison(train_metrics, val_metrics, test_metrics, save_path,
     ax.set_xticks(x)
     ax.set_xticklabels([label for _, label in METRIC_KEYS])
     ax.set_ylabel('value')
-    prior = '  '.join(f"{s}={d.get('majority_acc', float('nan')):.3f}"
-                      for s, d in zip(splits, split_dicts))
+    prior = '  '.join(
+        f"{name}={d.get('majority_acc', float('nan')):.3f}"
+        for name, d in present)
     ax.set_title(f"{title}\nmajority-class accuracy: {prior}  "
                  f"(only AUC is comparable across splits)")
     ax.legend()
@@ -152,7 +161,6 @@ def plot_metrics_comparison(train_metrics, val_metrics, test_metrics, save_path,
     fig.savefig(save_path, dpi=150)
     plt.close(fig)
     print(f"[plot_metrics] saved -> {save_path}")
-
 
 def plot_training_metrics(history, train_metrics, val_metrics, test_metrics, run_dir,
                            calibrated_metrics=None):
@@ -165,13 +173,21 @@ def plot_training_metrics(history, train_metrics, val_metrics, test_metrics, run
     plot_epoch_curves(os.path.join(run_dir, 'epoch_metrics.json'),
                       os.path.join(plots_dir, 'epoch_curves.png'))
 
-    plot_metrics_comparison(
-        train_metrics, val_metrics, test_metrics,
-        os.path.join(plots_dir, 'metrics_comparison_thresh05.png'),
-        title='Final metrics per split (threshold=0.5)')
+    if any(d is not None for d in (train_metrics, val_metrics, test_metrics)):
+        plot_metrics_comparison(
+            train_metrics, val_metrics, test_metrics,
+            os.path.join(plots_dir, 'metrics_comparison_thresh05.png'),
+            title='Final metrics per split (threshold=0.5)')
+    else:
+        print('[plot_metrics] comparison skipped: no split metrics passed.')
 
     if calibrated_metrics is not None:
         train_cal, val_cal, test_cal = calibrated_metrics
+        if any(d is not None for d in (train_cal, val_cal, test_cal)):
+            plot_metrics_comparison(
+                train_cal, val_cal, test_cal,
+                os.path.join(plots_dir, 'metrics_comparison_calibrated.png'),
+                title='Final metrics per split (calibrated threshold)')
         plot_metrics_comparison(
             train_cal, val_cal, test_cal,
             os.path.join(plots_dir, 'metrics_comparison_calibrated.png'),
