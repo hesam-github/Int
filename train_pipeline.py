@@ -61,6 +61,8 @@ from train_helpers import (
     interactive_pick_data_split,
     interactive_pick_decoder_features,
     interactive_pick_eval_every,
+    interactive_pick_final_splits,
+    print_summary_selected,
     interactive_pick_feature_norms,
     save_choices_json,
     interactive_pick_log_mode,
@@ -304,6 +306,8 @@ def pick_run_options(hp):
 
     opts['eval_every'] = interactive_pick_eval_every()
     print(f"[config] EVAL_EVERY = {opts['eval_every'] if opts['eval_every'] is not None else 'never'}")
+    opts['final_splits'] = interactive_pick_final_splits()
+    hp['final_splits'] = opts['final_splits']
 
     opts['pose_scale'] = (interactive_pick_pose_scale()
                           if 'pose' in opts['offline'] else 'bbox_relative')
@@ -615,7 +619,8 @@ def choose_run_identity(opts, data, hp, pie_path):
     split_tag = build_data_split_tag(opts['split_type'], data['data_opts'])
     print(f"[config] DATA_SPLIT_TAG = {split_tag}")
 
-    data['train']['_menu_groups'] = menu_group_spec(opts)
+    menu_spec = menu_group_spec(opts)
+    data['train']['_menu_groups'] = menu_spec
     try:
         decoder_features, feature_stds = interactive_pick_decoder_features(
             data['train'], use_visual=use_visual)
@@ -640,7 +645,8 @@ def choose_run_identity(opts, data, hp, pie_path):
     # Global answer: default for every ordinary extra (the old question is kept).
     opts['extra_norm'] = interactive_pick_extra_norm()
     opts['feature_norm'] = interactive_pick_feature_norms(
-        decoder_features, opts['extra_norm'], feature_stds=feature_stds)
+        decoder_features, opts['extra_norm'], feature_stds=feature_stds,
+        menu_spec=menu_spec)
 
     from architecture_registry import get_architecture_config, interactive_pick_aux_loss
     arch_name = opts.get('architecture')
@@ -1038,28 +1044,30 @@ def train_and_report(model, opts, hp, data, paths):
 
 
 def evaluate_run(model, data, saved, paths, history, hp):
-    """Overlap 1 on train/val/test, then a val-only threshold (re-thresholding only, no re-inference)."""
+    """Best checkpoint at overlap 1, only on the splits chosen in the menu."""
     from plot_metrics import plot_training_metrics
     d_opts = data['data_opts']
+    order = tuple(hp.get('final_splits') or ('test',))
+    catalog = {'train': data['train'], 'val': data['val'], 'test': data['test']}
+    unknown = [name for name in order if name not in catalog]
+    if unknown:
+        raise ValueError('unknown final split: %s' % unknown)
+    splits = tuple((name, catalog[name]) for name in order)
+    print('[final_eval] best checkpoint on %s. Other splits are not run.' % [n for n, _ in splits])
 
     if 'intention_3class' in (d_opts.get('output_type') or []):
         print_phase(PHASE_FULL_EVAL)
-        print('[eval] 3-class: best model.h5, same overlap as training, train val and test.')
-        print('[eval] Decision is argmax. Binary threshold and calibration are not used.')
-        print('[eval] Table II only if overlap is 0.3 and the test count is 6472.')
+        print('[eval] 3-class. Decision is argmax. No threshold sweep.')
         metrics = {}
-        for name, seq in (('train', data['train']), ('val', data['val']), ('test', data['test'])):
+        for name, seq in splits:
             metrics[name] = evaluate_split_multiclass(
                 model, seq, d_opts, saved, paths, name)
-        print_summary_table(
-            "SUMMARY -- 3-CLASS (argmax, training overlap)",
-            "[note] balanced_acc is macro recall. auc is macro one-vs-rest. "
-            "Comparable to Diving Deeper Table II only when test n is 6472.",
-            metrics['train'], metrics['val'], metrics['test'])
+        print_summary_selected(
+            'SUMMARY -- 3-CLASS (argmax)',
+            'Only the splits selected in [final_eval].',
+            metrics, order)
         return dict(metrics=metrics, metrics_calibrated=None, threshold=None,
                     metrics_prior_corrected=None, metrics_custom=None)
-
-    splits = (('train', data['train']), ('val', data['val']), ('test', data['test']))
 
     print_phase(PHASE_FULL_EVAL)
     metrics = {}
@@ -1067,80 +1075,83 @@ def evaluate_run(model, data, saved, paths, history, hp):
         metrics[name] = evaluate_split_full_metrics(
             model, seq, d_opts, saved, paths, name, threshold=0.5)
 
-    print_phase(PHASE_CALIBRATION)
-    val_prob, val_true = load_ped_intents_pkl(saved, 'val')
-    best_thresh, _ = find_best_threshold_by_f1(val_prob, val_true)
-    calibration = build_calibration_dict(
-        threshold=best_thresh, metric='f1', val_true=val_true, val_prob=val_prob,
-        pos_weight_used=data['pos_weight'])
-    with open(os.path.join(saved, 'calibration.json'), 'w', encoding='utf-8') as fid:
-        json.dump(calibration, fid, indent=2)
-    print(f"[calibration] best threshold on val = {best_thresh:.2f} "
-          f"(val {calibration['metric_optimized']} = "
-          f"{calibration['val_score_at_threshold']:.4f})")
+    best_thresh = 0.5
+    calibrated = None
+    if 'val' in metrics:
+        print_phase(PHASE_CALIBRATION)
+        val_prob, val_true = load_ped_intents_pkl(saved, 'val')
+        best_thresh, _ = find_best_threshold_by_f1(val_prob, val_true)
+        calibration = build_calibration_dict(
+            threshold=best_thresh, metric='f1', val_true=val_true, val_prob=val_prob,
+            pos_weight_used=data['pos_weight'])
+        with open(os.path.join(saved, 'calibration.json'), 'w', encoding='utf-8') as fid:
+            json.dump(calibration, fid, indent=2)
+        print('[calibration] best threshold on val = %.2f (val %s = %.4f)' % (
+            best_thresh, calibration['metric_optimized'],
+            calibration['val_score_at_threshold']))
+        print_phase(PHASE_RECOMPUTE_CALIBRATED)
+        calibrated = {
+            name: recompute_split_metrics_at_threshold(saved, paths, name, best_thresh)
+            for name, _seq in splits}
+    else:
+        print('[calibration] skipped. Val was not selected, so the threshold stays 0.5.')
 
-    print_phase(PHASE_RECOMPUTE_CALIBRATED)
-    calibrated = {
-        name: recompute_split_metrics_at_threshold(saved, paths, name, best_thresh)
-        for name, _ in splits}
-    plot_training_metrics(
-        history, metrics['train'], metrics['val'], metrics['test'], saved,
-        calibrated_metrics=(calibrated['train'], calibrated['val'], calibrated['test']))
+    if all(name in metrics for name in ('train', 'val', 'test')):
+        plot_training_metrics(
+            history, metrics['train'], metrics['val'], metrics['test'], saved,
+            calibrated_metrics=None if calibrated is None else (
+                calibrated['train'], calibrated['val'], calibrated['test']))
+    else:
+        print('[plot] three-split comparison skipped. Loss and epoch curves still use history.')
+        plot_training_metrics(history, None, None, None, saved, calibrated_metrics=None)
 
-    print_summary_table(
-        "SUMMARY -- ALL SPLITS (threshold=0.5)",
-        f"[note] overlap=1 for all splits above -- not comparable to "
-        f"per-epoch val/test numbers printed during training "
-        f"(seq_overlap_rate={d_opts['seq_overlap_rate']}).",
-        metrics['train'], metrics['val'], metrics['test'])
-    print_summary_table(
-        f"SUMMARY -- ALL SPLITS (calibrated threshold={best_thresh:.2f})",
-        f"[note] same overlap=1 predictions, re-thresholded with the "
-        f"val-selected threshold {best_thresh:.2f}.",
-        calibrated['train'], calibrated['val'], calibrated['test'])
+    note = ('overlap=1. Not comparable to per-epoch numbers '
+            '(seq_overlap_rate=%s).' % d_opts['seq_overlap_rate'])
+    print_summary_selected('SUMMARY (threshold=0.5)', note, metrics, order)
+    if calibrated is not None:
+        print_summary_selected(
+            'SUMMARY (calibrated threshold=%.2f)' % best_thresh,
+            'Threshold chosen on val only, then applied to the selected splits.',
+            calibrated, order)
+
     prior_corrected = None
     if data['pos_weight'] is not None:
         prior_corrected = {
             name: recompute_split_metrics_prior_corrected(saved, paths, name, data['pos_weight'])
-            for name, _ in splits}
-        print_summary_table(
-            f"SUMMARY -- ALL SPLITS (prior-corrected, pos_weight={data['pos_weight']:.4f})",
-            "[note] same predictions, probabilities mapped back to the natural class prior. "
-            "AUC is unchanged; accuracy/NLL/ECE are now comparable with majority_acc.",
-            prior_corrected['train'], prior_corrected['val'], prior_corrected['test'])
+            for name, _seq in splits}
+        print_summary_selected(
+            'SUMMARY (prior-corrected, pos_weight=%.4f)' % data['pos_weight'],
+            'AUC is unchanged. Accuracy and NLL use the natural class prior.',
+            prior_corrected, order)
 
-    # --- extra threshold from HP (re-thresholding only, no re-inference) ---
     import numpy as np
     train_labels = [int(lbl[0][0]) for lbl in data['train']['intention_binary']]
     track_rate = sum(train_labels) / len(train_labels)
-    _, train_true = load_ped_intents_pkl(saved, 'train')
-    window_rate = float(np.mean(np.asarray(train_true).astype(int)))
-    print(f"[threshold] train positive rate: tracks={track_rate:.4f} "
-          f"windows(overlap=1)={window_rate:.4f}")
+    print('[threshold] train positive rate by track = %.4f' % track_rate)
+    if 'train' in metrics:
+        _prob, train_true = load_ped_intents_pkl(saved, 'train')
+        print('[threshold] train positive rate by window = %.4f' % float(np.mean(np.asarray(train_true).astype(int))))
 
     space = hp.get('threshold_space', 'raw')
     thr = hp.get('decision_threshold', 0.5)
     if space == 'corrected' and data['pos_weight'] is None:
         print("[warning] threshold_space='corrected' needs loss=weighted_bce; using 'raw'.")
         space = 'raw'
-
     custom = None
     if thr == 0.5:
-        print("[threshold] decision_threshold=0.5: raw@0.5 and prior-corrected@0.5 "
-              "are already reported above.")
+        print('[threshold] decision_threshold=0.5 is already the table above.')
     else:
         custom = {name: recompute_split_metrics_custom(
                       saved, paths, name, thr, space, data['pos_weight'],
-                      tag=f'custom_{space}_{thr}')
-                  for name, _ in splits}
-        print_summary_table(
-            f"SUMMARY -- CUSTOM (space={space}, threshold={thr})",
-            f"[note] train positive rate: tracks={track_rate:.4f} windows={window_rate:.4f}",
-            custom['train'], custom['val'], custom['test'])
+                      tag='custom_%s_%s' % (space, thr))
+                  for name, _seq in splits}
+        print_summary_selected(
+            'SUMMARY -- CUSTOM (space=%s, threshold=%s)' % (space, thr),
+            'Applied only to the selected splits.',
+            custom, order)
 
     return dict(metrics=metrics, metrics_calibrated=calibrated, threshold=best_thresh,
                 metrics_prior_corrected=prior_corrected, metrics_custom=custom)
-
 
 def run_training_pipeline(hp, data_opts, pie_path):
     """Menus, training, and both evaluation overlaps. The console-log redirect is always undone."""

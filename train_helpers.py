@@ -2335,23 +2335,30 @@ def menu_group_of(key, spec):
 
 
 def _pick_pack_members(pack, members):
-    """members: [(key, width)]. Enter keeps all of them."""
-    print('\n[%s] members of this pack (one LSTM branch):' % pack, flush=True)
+    """members: [(key, width)]. Enter keeps the pack. 't' opens the old trim list."""
+    names = ','.join(key for key, _width in members)
+    print('\n[%s] ONE branch. Inside: %s' % (pack, names), flush=True)
+    print('  Enter keeps the whole pack. Type t only if you want to drop a member.', flush=True)
+    raw = input('[%s] [default: keep pack]: ' % pack).strip().lower()
+    if raw not in ('t', 'trim'):
+        print('[%s] kept as one branch: %s' % (pack, names), flush=True)
+        return [key for key, _width in members]
+    print('[%s] trim. These numbers are members of the same branch, not new branches.' % pack, flush=True)
     for j, (key, width) in enumerate(members, start=1):
         print('  [%d] %s (%d numbers)' % (j, key, width), flush=True)
     while True:
-        raw = input('[%s] members to keep, comma-separated [default: all]: ' % pack).strip()
-        if raw == '' or raw.lower() == 'all':
-            return [key for key, _width in members]
+        raw = input('[%s] members to keep, comma-separated: ' % pack).strip()
         try:
             idxs = [int(x.strip()) for x in raw.split(',') if x.strip() != '']
         except ValueError:
-            print(' ! enter numbers separated by commas, or press Enter for all.', flush=True)
+            print(' ! enter numbers separated by commas.', flush=True)
             continue
         if not idxs or any(j < 1 or j > len(members) for j in idxs):
             print(' ! each index must be 1..%d.' % len(members), flush=True)
             continue
-        return [members[j - 1][0] for j in sorted(set(idxs))]
+        kept = [members[j - 1][0] for j in sorted(set(idxs))]
+        print('[%s] kept %s' % (pack, kept), flush=True)
+        return kept
 
 
 def interactive_pick_decoder_features(beh_seq, use_visual=True):
@@ -2552,25 +2559,38 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
             print(f"[config] own branch each (the model never groups these): {singles}")
     return chosen, feature_stds
     
-def interactive_pick_feature_norms(decoder_features, global_default='none', feature_stds=None):
-    """
-    Scaling for every selected extra block.
-    Supports none / zscore / predefined multipliers / custom multiplier for all features.
-    feature_stds: optional dict {feature_name: approximate_std} for display.
+def interactive_pick_feature_norms(decoder_features, global_default='none', feature_stds=None,
+                                   menu_spec=None):
+    """One scaling question per branch.
+
+    A gated_add pack is one question. The chosen scale is copied onto every
+    member column, because those columns are concatenated before one LSTM.
     """
     extras = [f for f in decoder_features if f != 'bbox']
     norms = {}
     if not extras:
         return norms
     feature_stds = feature_stds or {}
-
-    print("\n[feature_norm] scaling per selected feature (main bbox was decided earlier):",
-          flush=True)
+    spec = menu_spec or {}
+    units = []
+    used = set()
     for key in extras:
-        std_val = feature_stds.get(key, None)
-        std_txt = f"  [approx std={std_val:.4f}]" if std_val is not None else ""
+        if key in used:
+            continue
+        pack = menu_group_of(key, spec)
+        if pack:
+            members = [k for k in extras if menu_group_of(k, spec) == pack]
+        else:
+            members = [key]
+        for member in members:
+            used.add(member)
+        units.append((pack or key, members))
 
-        if key == BBOX_BRANCH:
+    print('\n[feature_norm] one scale per branch. A pack is not asked once per column.', flush=True)
+    for label, members in units:
+        stds = [feature_stds[m] for m in members if m in feature_stds]
+        std_txt = '' if not stds else '  [member std %.4f..%.4f]' % (min(stds), max(stds))
+        if members == ['bbox_branch']:
             choices = [
                 ('none', 'raw pixels, no transform'),
                 ('bbox_style', 'same log-ratio transform as the main bbox'),
@@ -2589,39 +2609,42 @@ def interactive_pick_feature_norms(decoder_features, global_default='none', feat
                 ('x100', 'multiply by 100'),
                 ('custom', 'multiply by a number you type'),
             ]
-            default_idx = 0 if key in NO_ZSCORE_KEYS else (1 if global_default == 'zscore' else 0)
-
-        print(f"  {key}:{std_txt}", flush=True)
+            blocked = any(m in NO_ZSCORE_KEYS for m in members)
+            default_idx = 0 if blocked or global_default != 'zscore' else 1
+        shown = label if len(members) == 1 else '%s (%s)' % (label, ','.join(members))
+        print('  %s%s' % (shown, std_txt), flush=True)
+        if len(members) > 1:
+            print('    this scale is copied onto every member of the one LSTM.', flush=True)
         for i, (name, desc) in enumerate(choices):
-            mark = "  <-- default" if i == default_idx else ""
-            print(f"    [{i}] {name}: {desc}{mark}", flush=True)
-
+            mark = '  <-- default' if i == default_idx else ''
+            print('    [%d] %s: %s%s' % (i, name, desc, mark), flush=True)
         while True:
-            raw = input(f"  [{key}] 0..{len(choices)-1} [default: {default_idx}]: ").strip()
+            raw = input('  [%s] 0..%d [default: %d]: ' % (label, len(choices) - 1, default_idx)).strip()
             if raw == '':
                 idx = default_idx
                 break
             if raw.isdigit() and int(raw) < len(choices):
                 idx = int(raw)
                 break
-            print(f"  ! enter 0..{len(choices)-1}.", flush=True)
-
+            print('  ! enter 0..%d.' % (len(choices) - 1), flush=True)
         chosen = choices[idx][0]
         if chosen == 'custom':
             while True:
-                num_raw = input(f"    enter multiplier for {key} (e.g. 3.5 or 75): ").strip()
+                num_raw = input('    multiplier for %s: ' % label).strip()
                 try:
                     factor = float(num_raw)
-                    if factor == 0:
-                        print("    ! zero is not allowed.")
-                        continue
-                    chosen = f"x{factor}"
-                    break
                 except ValueError:
-                    print("    ! please enter a valid number.")
-        norms[key] = chosen
-
-    print(f"[config] feature_norm = {norms}", flush=True)
+                    print('    ! enter a number.', flush=True)
+                    continue
+                if factor == 0:
+                    print('    ! zero is not allowed.', flush=True)
+                    continue
+                chosen = 'x%s' % factor
+                break
+        for member in members:
+            norms[member] = chosen
+        print('[feature_norm] %s -> %s on %s' % (label, chosen, members), flush=True)
+    print('[config] feature_norm = %s' % norms, flush=True)
     return norms
 
     
@@ -2671,6 +2694,7 @@ def print_feature_diagnostics(beh_seq):
         'intention_binary', 'intention_prob', 'intention_3class',
     }
 
+    ranked = []
     for name, tracks in beh_seq.items():
         if name in skip or not isinstance(tracks, (list, tuple)):
             continue
@@ -2703,6 +2727,30 @@ def print_feature_diagnostics(beh_seq):
               f"nan={np.isnan(m).mean():.3f} "
               f"zero_rows={(np.abs(m).sum(1) == 0).mean():.3f} "
               f"std={feat_std:.4f} max|mean_pos-mean_neg|={gap:.4f}", flush=True)
+        ranked.append((gap, name, float((np.abs(m).sum(1) == 0).mean())))
+    ranked.sort(key=lambda item: -1.0 if item[0] != item[0] else -item[0])
+    oracle = {'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node', 'motion_rel'}
+    static_prior = {'age_node', 'gender_node', 'intersection_node', 'signalized_node',
+                    'traffic_direction_node', 'num_lanes_node', 'static_attrs',
+                    'designated_node', 'group_size_node'}
+    print('\n[useful] rank by class gap on TRAIN tracks. Gap is not aux AUC and not test AUC.', flush=True)
+    print('[useful] A lower decision threshold raises recall and cuts specificity. It is not a feature.', flush=True)
+    print(f"{'feature':<22}{'gap':>8}  {'zero':>6}  reading", flush=True)
+    for gap, name, zero_frac in ranked[:15]:
+        if gap != gap:
+            reading = 'no class split'
+        elif name in oracle and gap >= 0.2:
+            reading = 'oracle/presence. Agreement can rise; specificity at that place can fall'
+        elif name in static_prior and gap >= 0.2:
+            reading = 'constant scene prior. Specificity risk, not within-track recall'
+        elif gap < 0.05:
+            reading = 'class means almost equal. Not a recall feature'
+        elif name.startswith('pose') or name.startswith('flow') or name == 'velocity':
+            reading = 'motion. Keep only if its later val aux AUC is above 0.60'
+        else:
+            reading = 'separates track labels. Confirm with val aux AUC before keeping'
+        gap_txt = '  nan' if gap != gap else '%8.4f' % gap
+        print(f"{name:<22}{gap_txt}  {zero_frac:6.3f}  {reading}", flush=True)
     return stds
 
 def interactive_pick_eval_every(default_idx=1):
@@ -2739,6 +2787,57 @@ def interactive_pick_eval_every(default_idx=1):
             value = int(n_raw)
         return value
 
+def interactive_pick_final_splits():
+    """Which splits the best checkpoint is run on after training.
+
+    Val metrics during training are unchanged. Default is test only.
+    Choosing test only skips the val threshold sweep, because that sweep
+    needs val labels.
+    """
+    print('\n[final_eval] after training, run the best checkpoint on:', flush=True)
+    print('  [0] test only  <-- default. No train pass, no val pass, no F1 sweep.', flush=True)
+    print('  [1] val and test. Threshold is chosen on val, then applied to both.', flush=True)
+    print('  [2] train, val and test. The old three tables.', flush=True)
+    choices = {
+        '': ('test',), '0': ('test',),
+        '1': ('val', 'test'),
+        '2': ('train', 'val', 'test'),
+    }
+    while True:
+        raw = input('[final_eval] 0, 1 or 2 [default: 0]: ').strip()
+        if raw in choices:
+            picked = choices[raw]
+            break
+        print('  ! enter 0, 1 or 2.', flush=True)
+    print('[config] FINAL_SPLITS = %s' % (list(picked),), flush=True)
+    if 'val' not in picked:
+        print('[final_eval] F1 threshold will stay 0.5. A sweep on test would leak.', flush=True)
+    return picked
+
+
+def print_summary_selected(title, note, metrics_by_split, order=('train', 'val', 'test')):
+    """Print only the splits that were actually evaluated."""
+    present = [name for name in order if metrics_by_split.get(name)]
+    print('\n' + '=' * 70)
+    print(title)
+    if note:
+        print(note)
+    print('=' * 70)
+    if not present:
+        print('(no split evaluated)')
+        return
+    print(f"{'metric':>18s}" + ''.join(f'  {name:>10s}' for name in present))
+    keys = []
+    for name in present:
+        for key, value in metrics_by_split[name].items():
+            if isinstance(value, float) and key not in keys:
+                keys.append(key)
+    for key in keys:
+        cells = []
+        for name in present:
+            value = metrics_by_split[name].get(key)
+            cells.append(f'{value:10.4f}' if isinstance(value, float) else f'{"":>10s}')
+        print(f'{key:>18s}  ' + '  '.join(cells))
 
 def bootstrap_auc_by_group(y_true, y_prob, groups, n_boot=1000, seed=42):
     """
