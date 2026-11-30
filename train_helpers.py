@@ -2289,6 +2289,71 @@ def pack_static_attrs(train, val, test, member_keys):
     print('[static_pack] effect: track-constant scene/demographic prior. '
           'May change specificity at a given intersection. Not a within-track recall cue.')
 
+GROUP_SCENE_KEYS = ('cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node')
+_LEGACY_GROUP_MODES = {
+    'separate': set(), 'flow': {'flow'}, 'pose': {'pose'}, 'scene': {'scene'},
+    'flow_pose': {'flow', 'pose'}, 'flow_pose_scene': {'flow', 'pose', 'scene'},
+}
+
+
+def parse_branch_groups(group_mode):
+    """'separate' -> set(); 'flow,pose' -> {'flow', 'pose'}. Same parsing as feature_routing (gated_add)."""
+    if group_mode in _LEGACY_GROUP_MODES:
+        return set(_LEGACY_GROUP_MODES[group_mode])
+    return {part.strip() for part in str(group_mode).split(',') if part.strip()}
+
+
+def menu_group_spec(opts):
+    """What the decoder menu must pack. Grouping exists only for branch_mode == 'gated_add'."""
+    mode = opts.get('branch_mode')
+    group_mode = opts.get('branch_group_mode') or 'separate'
+    groups = parse_branch_groups(group_mode)
+    star = bool(opts.get('use_scene_graph'))
+    active = mode == 'gated_add' and bool(groups or star)
+    return {'active': active, 'branch_mode': mode, 'group_mode': group_mode,
+            'groups': sorted(groups) if active else [], 'star': star and active}
+
+
+def menu_group_of(key, spec):
+    """Pack name of a decoder feature, or None.
+    Copy of the classification loop in feature_routing.build_intention_model (gated_add),
+    same precedence: static -> scene_star -> flow -> pose -> scene. Change both together."""
+    if not spec or not spec.get('active'):
+        return None
+    if key in STATIC_PACK_KEYS or key == 'static_attrs':
+        return None
+    if spec['star'] and key in GROUP_SCENE_KEYS:
+        return 'scene_star'
+    groups = spec['groups']
+    if 'flow' in groups and key.startswith('flow_') and key != 'flow_dense':
+        return 'flow_group'
+    if 'pose' in groups and key.startswith('pose'):
+        return 'pose_group'
+    if 'scene' in groups and not spec['star'] and key in GROUP_SCENE_KEYS:
+        return 'scene_group'
+    return None
+
+
+def _pick_pack_members(pack, members):
+    """members: [(key, width)]. Enter keeps all of them."""
+    print('\n[%s] members of this pack (one LSTM branch):' % pack, flush=True)
+    for j, (key, width) in enumerate(members, start=1):
+        print('  [%d] %s (%d numbers)' % (j, key, width), flush=True)
+    while True:
+        raw = input('[%s] members to keep, comma-separated [default: all]: ' % pack).strip()
+        if raw == '' or raw.lower() == 'all':
+            return [key for key, _width in members]
+        try:
+            idxs = [int(x.strip()) for x in raw.split(',') if x.strip() != '']
+        except ValueError:
+            print(' ! enter numbers separated by commas, or press Enter for all.', flush=True)
+            continue
+        if not idxs or any(j < 1 or j > len(members) for j in idxs):
+            print(' ! each index must be 1..%d.' % len(members), flush=True)
+            continue
+        return [members[j - 1][0] for j in sorted(set(idxs))]
+
+
 def interactive_pick_decoder_features(beh_seq, use_visual=True):
     feature_stds = print_feature_diagnostics(beh_seq)
     skip = {
@@ -2301,25 +2366,46 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
     human_labels = {'look', 'action', 'gesture', 'cross'}
     redundant = {'center'}
     hints = {
-        'pose_critical': '  -- 16 body ratios from COCO joints; not a sitting/phone label',
-        'flow_critical': '  -- 8 leg-vs-torso flow relations; not an action label',
-        'scene_critical': '  -- 16 relations to sidewalk / light / sign',
-        'age_node': '  -- age group one-hot (child/young/adult/senior); static, human annotation',
-        'gender_node': '  -- gender one-hot (n/a/female/male); static, human annotation',
-        'intersection_node': '  -- intersection type one-hot; static, human annotation',
-        'designated_node': '  -- designated crossing flag; static, human annotation',
-        'signalized_node': '  -- signalized type one-hot; static, human annotation',
-        'traffic_direction_node': '  -- one-way / two-way; static, human annotation',
-        'num_lanes_node': '  -- number of lanes; static, human annotation',
-        'group_size_node': '  -- group size; static, human annotation',
-        'motion_direction_node': '  -- whole-track annotation, may describe frames after the window',
-        'cw_node': '  -- ORACLE: closest annotated crosswalk, current frame',
-        'tl_node': '  -- ORACLE: closest annotated traffic light + lamp state; not with light_color',
-        'motion_rel': '  -- velocity and flow_res projected onto cw/tl direction. '
-                      'Not Scene-STGCN. Zero if cw_node and tl_node were not selected',
-        'tte': '  -- *** LEAKAGE *** frames until the critical point (future). Ablation only',
+        'pose_critical': ' -- 16 body ratios from COCO joints; not a sitting/phone label',
+        'flow_critical': ' -- 8 leg-vs-torso flow relations; not an action label',
+        'scene_critical': ' -- 16 relations to sidewalk / light / sign',
+        'age_node': ' -- age group one-hot (child/young/adult/senior); static, human annotation',
+        'gender_node': ' -- gender one-hot (n/a/female/male); static, human annotation',
+        'intersection_node': ' -- intersection type one-hot; static, human annotation',
+        'designated_node': ' -- designated crossing flag; static, human annotation',
+        'signalized_node': ' -- signalized type one-hot; static, human annotation',
+        'traffic_direction_node': ' -- one-way / two-way; static, human annotation',
+        'num_lanes_node': ' -- number of lanes; static, human annotation',
+        'group_size_node': ' -- group size; static, human annotation',
+        'motion_direction_node': ' -- whole-track annotation, may describe frames after the window',
+        'cw_node': ' -- ORACLE: closest annotated crosswalk, current frame',
+        'tl_node': ' -- ORACLE: closest annotated traffic light + lamp state; not with light_color',
+        'motion_rel': (' -- ORACLE-derived (uses cw_node/tl_node): velocity and flow_res projected onto '
+                       'cw/tl direction. Not Scene-STGCN. Zero if cw_node and tl_node were not selected'),
+        'tte': ' -- *** LEAKAGE *** frames until the critical point (future). Ablation only',
     }
+    spec = beh_seq.get('_menu_groups') or {}
 
+    def row_note(key):
+        if key == BBOX_BRANCH:
+            note = " -- separate copy of the raw bbox, its own parallel branch (scaling asked next)"
+        elif key == 'static_attrs':
+            note = (" -- ONE static vector. scene-prior, not motion. "
+                    "specificity risk at crossing-like intersections; little recall from age/gender")
+        elif key in leaky:
+            note = " -- *** LEAKAGE *** (ego speed, label or future timing): do not use for the paper comparison"
+        elif key in human_labels:
+            note = " -- human annotation, NOT available at deployment, NOT comparable to the paper"
+        elif key in redundant:
+            note = " -- derived from bbox, redundant"
+        elif key in hints:
+            note = hints[key]
+        else:
+            note = ""
+        effect = FEATURE_EFFECT.get(key)
+        if effect:
+            note = note + " | effect: " + effect
+        return note
 
     options = []
     static_rows = []
@@ -2336,93 +2422,134 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
             static_rows.append((key, width))
         else:
             options.append((key, width))
+
     pack_static = False
     if len(static_rows) >= 1:
         member_label = ','.join(key[:-5] if key.endswith('_node') else key
                                 for key, _width in static_rows)
         print('\n[static_pack] constant attributes attached: %s' % member_label, flush=True)
-        print('  These do not change inside a track.', flush=True)
-        print('  Likely effect: specificity of non-crossers at the same intersection can fall.', flush=True)
-        print('  Unlikely effect: recall from body motion. Age is weak. signalized/intersection are scene priors.', flush=True)
-        print('  [y] one decoder row  static(%s)' % member_label, flush=True)
-        print('  [n] one row per attribute  <-- default', flush=True)
+        print('    These do not change inside a track.', flush=True)
+        print('    Likely effect: specificity of non-crossers at the same intersection can fall.', flush=True)
+        print('    Unlikely effect: recall from body motion. Age is weak. signalized/intersection are scene priors.', flush=True)
+        print('    [y] one decoder row static(%s)' % member_label, flush=True)
+        print('    [n] one row per attribute  <-- default', flush=True)
         pack_raw = input('[static_pack] y/n [default: n]: ').strip().lower()
         pack_static = pack_raw in ('y', 'yes')
-    if pack_static:
-        beh_seq['_static_pack_names'] = [key for key, _width in static_rows]
-        total = sum(width for _key, width in static_rows)
-        label = 'static(%s)' % ','.join(
-            key[:-5] if key.endswith('_node') else key for key, _width in static_rows)
-        options.append(('static_attrs', total, label))
-        print('[static_pack] decoder menu will offer one row: %s  width=%d' % (
-            label, total), flush=True)
-    else:
-        options.extend(static_rows)
-        beh_seq.pop('_static_pack_names', None)
+        if pack_static:
+            beh_seq['_static_pack_names'] = [key for key, _width in static_rows]
+            total = sum(width for _key, width in static_rows)
+            label = 'static(%s)' % ','.join(
+                key[:-5] if key.endswith('_node') else key for key, _width in static_rows)
+            options.append(('static_attrs', total, label))
+            print('[static_pack] decoder menu will offer one row: %s width=%d' % (label, total), flush=True)
+        else:
+            options.extend(static_rows)
+            beh_seq.pop('_static_pack_names', None)
 
     # Always last, so the numbers of the existing features never move.
     options.append((BBOX_BRANCH, 4))
+
+    # One menu row per option, except that gated_add packs become ONE row each.
+    rows, packs = [], {}
+    for row in options:
+        key, width = row[0], row[1]
+        shown = row[2] if len(row) == 3 else key
+        pack = menu_group_of(key, spec)
+        if pack is None:
+            rows.append({'keys': [key], 'width': width, 'shown': shown, 'members': None})
+        elif pack in packs:
+            packs[pack]['keys'].append(key)
+            packs[pack]['width'] += width
+            packs[pack]['members'].append((key, width))
+        else:
+            packs[pack] = {'keys': [key], 'width': width, 'shown': pack, 'members': [(key, width)]}
+            rows.append(packs[pack])
+    for pack_row in packs.values():
+        if len(pack_row['members']) == 1:
+            pack_row['members'] = None
+            pack_row['shown'] = pack_row['keys'][0]
+
     if use_visual:
         header = "[decoder_features] decoder input = bbox (always) + optional extras:"
-        bbox_label = "bbox only  (raw bbox, 4 numbers; plus VGG16 context)"
+        bbox_label = "bbox only (raw bbox, 4 numbers; plus VGG16 context)"
     else:
         header = "[decoder_features] NO-VGG mode: bbox (always) + optional extras (none need VGG16):"
-        bbox_label = "bbox only  (raw bbox, 4 numbers; NO VGG16)"
+        bbox_label = "bbox only (raw bbox, 4 numbers; NO VGG16)"
     if 'intention_3class' in beh_seq:
         print('[warning] intention_3class is the 3-class LABEL, a one-hot of intention_prob.', flush=True)
         print('          It is not offered as a decoder feature. Feeding it to the LSTM is label leakage.', flush=True)
         print('          The large class gap is the answer itself, not a useful cue.', flush=True)
     print('\n[effect] notes are mechanisms, not promised gains.', flush=True)
-    print('  motion: may help recall if the body or flow actually changes.', flush=True)
-    print('  scene-prior: constant on the track; can hurt specificity at that place.', flush=True)
-    print('  oracle: ground-truth box of this frame. Strong correlate, not a deployed sensor.', flush=True)
+    print('    motion: may help recall if the body or flow actually changes.', flush=True)
+    print('    scene-prior: constant on the track; can hurt specificity at that place.', flush=True)
+    print('    oracle: ground-truth box of this frame. Strong correlate, not a deployed sensor.', flush=True)
     print(f"\n{header}", flush=True)
-    print(f"  [0] {bbox_label}  <-- default", flush=True)
-    for i, row in enumerate(options, start=1):
-        key = row[0]
-        width = row[1]
-        shown = row[2] if len(row) == 3 else key
-        if key == BBOX_BRANCH:
-            note = "  -- separate copy of the raw bbox, its own parallel branch (scaling asked next)"
-        elif key == 'static_attrs':
-            note = ("  -- ONE static vector. scene-prior, not motion. "
-                    "specificity risk at crossing-like intersections; little recall from age/gender")
-        elif key in leaky:
-            note = "  -- *** LEAKAGE *** (ego speed, label or future timing): do not use for the paper comparison"
-        elif key in human_labels:
-            note = "  -- human annotation, NOT available at deployment, NOT comparable to the paper"
-        elif key in redundant:
-            note = "  -- derived from bbox, redundant"
-        elif key in hints:
-            note = hints[key]
+
+    if spec:
+        names = ', '.join(spec['groups'] + (['scene_star'] if spec['star'] else []))
+        if not spec['active']:
+            print("[grouping] OFF (branch_mode=%s, branch_group_mode=%s): one row and one branch per feature."
+                  % (spec['branch_mode'], spec['group_mode']), flush=True)
+        elif any(r['members'] for r in rows):
+            print("[grouping] ON (%s). A pack is ONE row and ONE LSTM branch. Picking it selects all "
+                  "members; you can trim the member list right after." % names, flush=True)
         else:
-            note = ""
-        effect = FEATURE_EFFECT.get(key)
-        if effect:
-            note = note + "  | effect: " + effect
-        print(f"  [{i}] +{shown}  ({width} numbers per frame){note}", flush=True)
+            print("[grouping] ON (%s) but no group has two or more features on the tracks "
+                  "(is that offline family loaded?). Nothing to pack." % names, flush=True)
+
+    print(f"  [0] {bbox_label} <-- default", flush=True)
+    for i, row in enumerate(rows, start=1):
+        if row['members']:
+            print(f"  [{i}] +{row['shown']} ({row['width']} numbers per frame) "
+                  f"-- PACK of {len(row['members'])}: ONE LSTM branch '{row['shown']}'", flush=True)
+            for key, width in row['members']:
+                print(f"        - {key} ({width}){row_note(key)}", flush=True)
+        else:
+            key = row['keys'][0]
+            print(f"  [{i}] +{row['shown']} ({row['width']} numbers per frame){row_note(key)}", flush=True)
 
     while True:
         raw = input("[decoder_features] extra indices, comma-separated (e.g. 1,3) [default: 0]: ").strip()
         if raw == '' or raw == '0':
-            extras = []
+            picked = []
             break
         try:
             idxs = [int(x.strip()) for x in raw.split(',') if x.strip() != '']
         except ValueError:
-            print("  ! enter numbers separated by commas, or 0.", flush=True)
+            print(" ! enter numbers separated by commas, or 0.", flush=True)
             continue
-        if not idxs or any(i < 0 or i > len(options) for i in idxs):
-            print(f"  ! each index must be 0..{len(options)}.", flush=True)
+        if not idxs or any(i < 0 or i > len(rows) for i in idxs):
+            print(f" ! each index must be 0..{len(rows)}.", flush=True)
             continue
         if 0 in idxs and len(idxs) > 1:
-            print("  ! 0 means 'no extras'. Pick it alone, or pick extras without 0.", flush=True)
+            print(" ! 0 means 'no extras'. Pick it alone, or pick extras without 0.", flush=True)
             continue
-        extras = [options[i - 1][0] for i in dict.fromkeys(idxs)]
+        picked = list(dict.fromkeys(idxs))
         break
+
+    extras = []
+    for i in picked:
+        row = rows[i - 1]
+        if row['members']:
+            extras.extend(_pick_pack_members(row['shown'], row['members']))
+        else:
+            extras.extend(row['keys'])
 
     chosen = ['bbox'] + extras
     print(f"[config] decoder_input_type = {chosen}")
+    if spec.get('active'):
+        for pack in ('flow_group', 'pose_group', 'scene_group', 'scene_star'):
+            members = [k for k in extras if menu_group_of(k, spec) == pack]
+            if pack == 'scene_star' and members:
+                print(f"[config] scene_star: one star branch over {members}")
+            elif len(members) >= 2:
+                print(f"[config] {pack}: ONE LSTM over {members}")
+            elif len(members) == 1:
+                print(f"[config] {pack}: only {members[0]} selected -> ordinary branch '{members[0]}'")
+        singles = [k for k in extras if menu_group_of(k, spec) is None
+                   and k not in STATIC_PACK_KEYS and k != 'static_attrs']
+        if singles:
+            print(f"[config] own branch each (the model never groups these): {singles}")
     return chosen, feature_stds
     
 def interactive_pick_feature_norms(decoder_features, global_default='none', feature_stds=None):

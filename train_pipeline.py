@@ -86,6 +86,7 @@ from train_helpers import (
     recompute_split_metrics_prior_corrected,
     recompute_split_metrics_custom,
     resolve_balance_mode_preset,
+    menu_group_spec,
 )
 from visual_norm import confirm_visual_pipeline, visual_experiment_code
 _CONSOLE = {}
@@ -614,8 +615,12 @@ def choose_run_identity(opts, data, hp, pie_path):
     split_tag = build_data_split_tag(opts['split_type'], data['data_opts'])
     print(f"[config] DATA_SPLIT_TAG = {split_tag}")
 
-    decoder_features, feature_stds = interactive_pick_decoder_features(
-        data['train'], use_visual=use_visual)
+    data['train']['_menu_groups'] = menu_group_spec(opts)
+    try:
+        decoder_features, feature_stds = interactive_pick_decoder_features(
+            data['train'], use_visual=use_visual)
+    finally:
+        data['train'].pop('_menu_groups', None)
     if 'static_attrs' in decoder_features:
         from train_helpers import pack_static_attrs
         members = list(data['train'].get('_static_pack_names') or [])
@@ -877,6 +882,8 @@ def start_run(opts, hp, data, ident, pie_path):
             ('backbone', opts.get('backbone')),
             ('branch_mode', opts.get('branch_mode')),
             ('flow_representation', opts.get('flow_representation', 'summary')),
+            ('branch_group_mode', opts.get('branch_group_mode')),
+            ('use_scene_graph', opts.get('use_scene_graph')),
         ]),
         ('run identity', [
             ('architecture', ident['architecture']),
