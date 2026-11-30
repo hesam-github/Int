@@ -357,6 +357,106 @@ def attach_velocity(beh_seq, key='velocity'):
     beh_seq[key] = out
     return beh_seq
 
+def attach_motion_relations(beh_seq, key='motion_rel', image_size=(1920.0, 1080.0)):
+    """Project bbox velocity and the flow residual onto the pedestrian-to-object direction.
+
+    Uses only keys already attached: velocity, optional cw_node / tl_node,
+    optional flow_res. Does not read the critical point or intention_prob.
+    Index meaning:
+      0 cosine of bbox velocity with the direction to the crosswalk
+      1 signed closing speed toward the crosswalk (velocity units, >0 approaches)
+      2 speed perpendicular to the crosswalk direction
+      3 cosine of bbox velocity with the direction to the traffic light
+      4 signed closing speed toward the traffic light
+      5 cosine of flow_res[:2] with the crosswalk direction
+      6 cosine of bbox velocity with flow_res[:2]
+      7 1 if velocity is nonzero and at least one object is present
+    """
+    import numpy as np
+
+    def _unit(x, y):
+        n = float(np.hypot(x, y))
+        if n < 1e-8:
+            return 0.0, 0.0
+        return x / n, y / n
+
+    def _cos(ax, ay, bx, by):
+        ua, va = _unit(ax, ay)
+        ub, vb = _unit(bx, by)
+        if ua == 0.0 and va == 0.0:
+            return 0.0
+        if ub == 0.0 and vb == 0.0:
+            return 0.0
+        return float(ua * ub + va * vb)
+
+    width, height = float(image_size[0]), float(image_size[1])
+    n = len(beh_seq['bbox'])
+    has_cw = 'cw_node' in beh_seq
+    has_tl = 'tl_node' in beh_seq
+    has_flow = 'flow_res' in beh_seq
+    if not has_cw and not has_tl:
+        print('[motion_rel] cw_node and tl_node are absent. '
+              'Components 0-5 will be zero. Select them in the scene menu first.')
+    out = []
+    used_cw = used_tl = used_flow = 0
+    for i in range(n):
+        vel = np.asarray(beh_seq['velocity'][i], dtype=np.float32)
+        cw = np.asarray(beh_seq['cw_node'][i], dtype=np.float32) if has_cw else None
+        tl = np.asarray(beh_seq['tl_node'][i], dtype=np.float32) if has_tl else None
+        fr = np.asarray(beh_seq['flow_res'][i], dtype=np.float32) if has_flow else None
+        rows = []
+        for t in range(len(vel)):
+            vx, vy = float(vel[t, 0]), float(vel[t, 1])
+            row = [0.0] * 8
+            cw_dir = (0.0, 0.0)
+            if cw is not None and float(cw[t, 0]) > 0.0:
+                cw_dir = _unit(float(cw[t, 1]) * width, float(cw[t, 2]) * height)
+                row[0] = _cos(vx, vy, cw_dir[0], cw_dir[1])
+                row[1] = vx * cw_dir[0] + vy * cw_dir[1]
+                px, py = -cw_dir[1], cw_dir[0]
+                row[2] = abs(vx * px + vy * py)
+                used_cw += 1
+            if tl is not None and float(tl[t, 0]) > 0.0:
+                tl_dir = _unit(float(tl[t, 1]) * width, float(tl[t, 2]) * height)
+                row[3] = _cos(vx, vy, tl_dir[0], tl_dir[1])
+                row[4] = vx * tl_dir[0] + vy * tl_dir[1]
+                used_tl += 1
+            if fr is not None and fr.shape[-1] >= 2 and abs(vx) + abs(vy) > 0.0:
+                fx, fy = float(fr[t, 0]), float(fr[t, 1])
+                if cw_dir != (0.0, 0.0):
+                    row[5] = _cos(fx, fy, cw_dir[0], cw_dir[1])
+                row[6] = _cos(vx, vy, fx, fy)
+                used_flow += 1
+            if (abs(vx) + abs(vy) > 0.0) and (row[0] != 0.0 or row[3] != 0.0):
+                row[7] = 1.0
+            rows.append(row)
+        out.append(rows)
+    beh_seq[key] = out
+    print('[motion_rel] attached %s width=8  frames_with_cw=%d tl=%d flow=%d' % (
+        key, used_cw, used_tl, used_flow))
+    print('[motion_rel] 0 cos(vel,cw)  1 closing_cw  2 lateral_cw  '
+          '3 cos(vel,tl)  4 closing_tl  5 cos(flow,cw)  6 cos(vel,flow)  7 valid')
+    if 'intention_binary' in beh_seq:
+        labels = []
+        means = []
+        for i, track in enumerate(out):
+            y = int(np.asarray(beh_seq['intention_binary'][i]).ravel()[0])
+            labels.append(y)
+            means.append(np.asarray(track, dtype=np.float32).mean(axis=0))
+        labels = np.asarray(labels)
+        means = np.vstack(means)
+        names = ['cos_vel_cw', 'closing_cw', 'lateral_cw', 'cos_vel_tl',
+                 'closing_tl', 'cos_flow_cw', 'cos_vel_flow', 'valid']
+        pos = means[labels == 1].mean(axis=0)
+        neg = means[labels == 0].mean(axis=0)
+        gap = np.abs(pos - neg)
+        print('[motion_rel] train class gap (track mean). '
+              'Raw velocity gap in the last log was 0.0017.')
+        for name, g, p, n_ in zip(names, gap, pos, neg):
+            print('    %-14s gap=%.4f  pos=%.4f  neg=%.4f' % (
+                name, float(g), float(p), float(n_)))
+    return beh_seq
+
 _FLOW_MODE_KEY = {'mean': 'flow_bbox', 'crop_full': 'flow_crop', 'ped_mask': 'flow_ped'}
 
 

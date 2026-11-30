@@ -2315,6 +2315,8 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         'motion_direction_node': '  -- whole-track annotation, may describe frames after the window',
         'cw_node': '  -- ORACLE: closest annotated crosswalk, current frame',
         'tl_node': '  -- ORACLE: closest annotated traffic light + lamp state; not with light_color',
+        'motion_rel': '  -- velocity and flow_res projected onto cw/tl direction. '
+                      'Not Scene-STGCN. Zero if cw_node and tl_node were not selected',
         'tte': '  -- *** LEAKAGE *** frames until the critical point (future). Ablation only',
     }
 

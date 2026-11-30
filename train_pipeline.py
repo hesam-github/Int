@@ -519,9 +519,10 @@ def prepare_data(opts, data_opts, pie_path):
         train, val, test = attach_scene_menu(train, val, test, pie_path)
 
     # velocity is computed from bbox only (no disk reads), so it is always attached
-    from extra_features import attach_velocity, attach_tte
+    from extra_features import attach_velocity, attach_tte, attach_motion_relations
     for split in (train, val, test):
         attach_velocity(split)
+        attach_motion_relations(split)
     if opts.get('use_tte'):
         print("[LEAKAGE] tte = frames until the critical point. Ablation only, never a headline run.")
         for split in (train, val, test):
