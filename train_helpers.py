@@ -2751,8 +2751,9 @@ def print_feature_diagnostics(beh_seq):
             reading = 'separates track labels. Confirm with val aux AUC before keeping'
         gap_txt = '  nan' if gap != gap else '%8.4f' % gap
         print(f"{name:<22}{gap_txt}  {zero_frac:6.3f}  {reading}", flush=True)
+    beh_seq['_class_gaps'] = {
+        name: gap for gap, name, _zero in ranked if gap == gap}
     return stds
-
 def interactive_pick_eval_every(default_idx=1):
     """Asks how often the FULL train/test metrics are computed during training.
 
@@ -2792,28 +2793,33 @@ def interactive_pick_final_splits():
 
     Val metrics during training are unchanged. Default is test only.
     Choosing test only skips the val threshold sweep, because that sweep
-    needs val labels.
+    needs val labels. Choice 3 scores validation only, for model selection.
+    That validation number must not be reported as the paper test number.
     """
     print('\n[final_eval] after training, run the best checkpoint on:', flush=True)
     print('  [0] test only  <-- default. No train pass, no val pass, no F1 sweep.', flush=True)
     print('  [1] val and test. Threshold is chosen on val, then applied to both.', flush=True)
     print('  [2] train, val and test. The old three tables.', flush=True)
+    print('  [3] val only. For choosing a model. Do not report it as the test result.', flush=True)
     choices = {
         '': ('test',), '0': ('test',),
         '1': ('val', 'test'),
         '2': ('train', 'val', 'test'),
+        '3': ('val',),
     }
     while True:
-        raw = input('[final_eval] 0, 1 or 2 [default: 0]: ').strip()
+        raw = input('[final_eval] 0, 1, 2 or 3 [default: 0]: ').strip()
         if raw in choices:
             picked = choices[raw]
             break
-        print('  ! enter 0, 1 or 2.', flush=True)
+        print('  ! enter 0, 1, 2 or 3.', flush=True)
     print('[config] FINAL_SPLITS = %s' % (list(picked),), flush=True)
-    if 'val' not in picked:
+    if picked == ('val',):
+        print('[final_eval] val only. Use it to choose a model. '
+              'Do not report this number as the paper test result.', flush=True)
+    elif 'val' not in picked:
         print('[final_eval] F1 threshold will stay 0.5. A sweep on test would leak.', flush=True)
     return picked
-
 
 def print_summary_selected(title, note, metrics_by_split, order=('train', 'val', 'test')):
     """Print only the splits that were actually evaluated."""
@@ -2875,28 +2881,60 @@ def print_branch_usefulness(saved, class_gaps=None):
                 for name, open_share in zip(rec.get('names', []), rec.get('open_share', [])):
                     gates[name] = open_share
     class_gaps = class_gaps or {}
+    def _bare(name):
+        return name[4:] if name.startswith('aux_') else name
+
+    def _open(name):
+        bare = _bare(name)
+        if name in gates:
+            return gates[name]
+        if bare in gates:
+            return gates[bare]
+        return None
+
+    def _gap(name):
+        bare = _bare(name)
+        for key in (name, bare):
+            if key in class_gaps and class_gaps[key] == class_gaps[key]:
+                return class_gaps[key]
+        if bare == 'core_bbox_visual' and 'bbox' in class_gaps:
+            return class_gaps['bbox']
+        if 'star' in bare:
+            vals = [class_gaps[k] for k in ('cw_node', 'tl_node') if k in class_gaps]
+            if vals:
+                return max(vals)
+        return None
+
     ranked = sorted(aux.items(), key=lambda kv: -kv[1])
     print(f"{'branch':<22}{'aux_auc':>9}{'gate_open':>11}{'gap':>8}  verdict")
+    print('[usefulness] gap is max |mean_pos-mean_neg| on TRAIN before z-score. '
+          'Units differ across features. It is not AUC.')
     for name, auc in ranked:
-        open_share = gates.get(name)
-        gap = class_gaps.get(name)
+        bare = _bare(name)
+        open_share = _open(name)
+        gap = _gap(name)
         open_txt = '   n/a' if open_share is None else '%11.3f' % open_share
         gap_txt = '   n/a' if gap is None else '%8.3f' % gap
         if auc != auc:
             verdict = 'no score'
-        elif auc < 0.55 and (open_share is None or open_share < 0.2):
+        elif bare == 'core_bbox_visual':
+            verdict = 'CORE BASE (always added; aux head is not the fused model)'
+        elif open_share is None:
+            verdict = 'NO GATE LOG'
+        elif auc < 0.55 and open_share < 0.2:
             verdict = 'IGNORED (near chance, gate closed)'
         elif auc < 0.55:
             verdict = 'NOISE (near chance, gate open)'
-        elif open_share is not None and open_share < 0.2:
+        elif open_share < 0.2:
             verdict = 'UNUSED (signal present, gate closed)'
-        elif name in ('scene_star', 'cw_node', 'tl_node') or 'star' in name:
+        elif bare in ('scene_star', 'cw_node', 'tl_node') or 'star' in bare:
             verdict = 'USED (oracle presence; specificity risk)'
         else:
             verdict = 'USED'
         print(f"{name:<22}{auc:9.4f}{open_txt}{gap_txt}  {verdict}")
     print('[usefulness] IGNORED or NOISE branches can be dropped next run. '
-          'UNUSED means the head saw the label but the gate did not pass it.')
+          'UNUSED means the head saw the label but the gate did not pass it. '
+          'NOISE still adds its residual. CORE BASE is the residual base, not a failed gate.')
 
 def bootstrap_auc_by_group(y_true, y_prob, groups, n_boot=1000, seed=42):
     """

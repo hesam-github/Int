@@ -1037,7 +1037,7 @@ def train_and_report(model, opts, hp, data, paths):
                 monitor_metric=opts['monitor_metric'],
                 monitor_mode=opts['monitor_mode'])
         from train_helpers import print_branch_usefulness
-        print_branch_usefulness(saved)
+        print_branch_usefulness(saved, class_gaps=data['train'].get('_class_gaps') or {})
     else:
         print(f"[warning] could not find history.pkl -- checked: "
               f"{paths.get('history_path')} and {os.path.join(saved, 'history.pkl')}")
