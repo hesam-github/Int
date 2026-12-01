@@ -285,8 +285,8 @@ def restore_routing(model, hyperparams):
     model.feature_target = hyperparams.get('feature_target', 'decoder')
     model.fusion = hyperparams.get('fusion', 'pie')
     model.branch_mode = hyperparams.get('branch_mode')
-    model.branch_mode = hyperparams.get('branch_mode')
-    model.branch_group_mode = hyperparams.get('branch_group_mode', getattr(model, 'branch_group_mode', 'separate'))
+    model.branch_group_mode = hyperparams.get(
+        'branch_group_mode', getattr(model, 'branch_group_mode', 'separate'))
     if 'use_scene_graph' in hyperparams:
         model.use_scene_graph = bool(hyperparams.get('use_scene_graph'))
     model.branch_temporal_kind = hyperparams.get('branch_temporal_kind')

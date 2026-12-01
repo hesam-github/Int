@@ -421,16 +421,17 @@ def rank():
     return rows[0]
 
 
-def test_winner():
-    winner = rank()
-    if winner is None:
-        return 1
-    run_dir = winner.get('run_dir')
+ORACLE_ARMS = {
+    'cwtl', 'cwtl_pose', 'cwtl_scrit', 'cwtl_pose_scrit',
+    'star', 'star_pose', 'star_scrit', 'star_pose_scrit',
+}
+
+
+def _score_test(row):
+    """Score overlap=1 TEST for one finished arm. Does not train and does not rank."""
+    run_dir = row.get('run_dir')
     if not run_dir:
-        print('[test-winner] winner has no run_dir')
-        return 1
-    print('[test-winner] scoring TEST only for %s' % winner['arm'])
-    print('[test-winner] %s' % run_dir)
+        raise RuntimeError('%s has no run_dir in done.json' % row.get('arm'))
     buf = []
     real_out = sys.stdout
     sys.stdout = Tee(real_out, None, buf)
@@ -438,12 +439,14 @@ def test_winner():
     def _input(prompt=''):
         text = ''.join(buf) + str(prompt)
         buf.clear()
-        if '[pedestrian attributes]' in text or "Enter comma-separated indices, 'a' or 'n'" in text:
+        if '[sidewalk_rel]' in text and 'n/s/p' in text:
+            ans = 'n'
+        elif '[pedestrian attributes]' in text or "Enter comma-separated indices, 'a' or 'n'" in text:
             ans = 'n'
         elif '[scene] 0, a, or' in text:
             ans = '0'
         else:
-            raise RuntimeError('[test-winner] unexpected menu:\n%s' % text[-1500:])
+            raise RuntimeError('[test-all] unexpected menu:\n%s' % text[-1500:])
         print('[feeder] %r' % ans, flush=True)
         return ans
 
@@ -469,17 +472,83 @@ def test_winner():
         result = _eval_test_only(run_dir, PIE_PATH)
     finally:
         sys.stdout = real_out
+        try:
+            import tensorflow as tf
+            tf.keras.backend.clear_session()
+        except Exception:
+            pass
     test = (result.get('metrics') or {}).get('test') or {}
-    print('[test-winner] arm=%s test roc_auc=%s recall=%s specificity=%s' % (
-        winner['arm'], test.get('roc_auc'), test.get('recall'), test.get('specificity')))
-    (OUT / 'winner_test.json').write_text(json.dumps({
-        'arm': winner['arm'], 'run_dir': run_dir,
-        'val_overlap1_roc_auc': winner['val_overlap1_roc_auc'],
-        'test': {k: test.get(k) for k in (
-            'roc_auc', 'recall', 'specificity', 'precision', 'f1', 'accuracy', 'pr_auc')},
-    }, indent=2, default=str), encoding='utf-8')
-    return 0
+    return {k: test.get(k) for k in (
+        'roc_auc', 'recall', 'specificity', 'precision', 'f1',
+        'accuracy', 'pr_auc', 'nll')}
 
+
+def test_all(only=None):
+    """Score TEST for every finished arm. Selection stays on val. Test is not used to pick a winner."""
+    rows = [r for r in _rows().values()
+            if r.get('status') == 'ok' and r.get('val_overlap1_roc_auc') is not None]
+    if only:
+        wanted = set(only)
+        rows = [r for r in rows if r.get('arm') in wanted]
+        missing = wanted - {r.get('arm') for r in rows}
+        if missing:
+            print('[test-all] no done.json for %s' % sorted(missing))
+    if not rows:
+        print('[test-all] no finished arm.')
+        return 1
+    rows.sort(key=lambda r: -float(r['val_overlap1_roc_auc']))
+    print('[test-all] %d arms. Rank stays by overlap=1 VAL. Test is reported, not used for selection.' % len(rows))
+    print('[test-all] oracle arms are labelled. Do not headline them.')
+    out_rows = []
+    for n, row in enumerate(rows, 1):
+        arm = row['arm']
+        print('[test-all] %d/%d %s  val_auc=%.4f  %s' % (
+            n, len(rows), arm, float(row['val_overlap1_roc_auc']), row.get('run_dir')), flush=True)
+        try:
+            test = _score_test(row)
+            status = 'ok'
+            err = ''
+        except Exception as exc:
+            test = {}
+            status = 'fail'
+            err = '%s: %s' % (type(exc).__name__, exc)
+            traceback.print_exc()
+        item = {
+            'arm': arm,
+            'oracle': arm in ORACLE_ARMS,
+            'feats': row.get('feats') or [],
+            'val_overlap1_roc_auc': row.get('val_overlap1_roc_auc'),
+            'val_overlap1_recall': row.get('val_overlap1_recall'),
+            'val_overlap1_specificity': row.get('val_overlap1_specificity'),
+            'run_dir': row.get('run_dir'),
+            'status': status,
+            'error': err,
+            'test': test,
+        }
+        out_rows.append(item)
+        print('[test-all] %s status=%s test_auc=%s recall=%s spec=%s' % (
+            arm, status, test.get('roc_auc'), test.get('recall'), test.get('specificity')), flush=True)
+    OUT.mkdir(exist_ok=True)
+    (OUT / 'all_test.json').write_text(
+        json.dumps(out_rows, indent=2, default=str), encoding='utf-8')
+    lines = ['%-18s %6s %8s %8s %8s %8s  %s' % (
+        'arm', 'oracle', 'valAUC', 'testAUC', 'recall', 'spec', 'features')]
+    for item in out_rows:
+        t = item['test']
+        lines.append('%-18s %6s %8.4f %8s %8s %8s  %s' % (
+            item['arm'],
+            'YES' if item['oracle'] else 'no',
+            float(item['val_overlap1_roc_auc']),
+            ('%.4f' % t['roc_auc']) if t.get('roc_auc') is not None else 'FAIL',
+            ('%.4f' % t['recall']) if t.get('recall') is not None else '',
+            ('%.4f' % t['specificity']) if t.get('specificity') is not None else '',
+            ','.join(item['feats']) or 'bbox only'))
+    text = '\n'.join(lines)
+    (OUT / 'all_test.txt').write_text(text + '\n', encoding='utf-8')
+    print(text)
+    print('[test-all] wrote %s' % (OUT / 'all_test.txt'))
+    print('[test-all] do not pick the paper model from the testAUC column.')
+    return 0 if all(item['status'] == 'ok' for item in out_rows) else 1
 
 def driver(ids):
     OUT.mkdir(exist_ok=True)
@@ -581,20 +650,31 @@ def main():
     parser.add_argument('--menu-check', action='store_true')
     parser.add_argument('--rank', action='store_true')
     parser.add_argument('--test-winner', action='store_true')
+    parser.add_argument('--test-all', action='store_true')
+    parser.add_argument('--test-arms', nargs='*', default=None)
     args = parser.parse_args()
     if args.menu_check:
         return menu_check()
     if args.rank:
         rank()
         return 0
+    if args.test_all:
+        return test_all()
+    if args.test_arms:
+        return test_all(args.test_arms)
     if args.test_winner:
-        return test_winner()
+        rows = [r for r in _rows().values()
+                if r.get('status') == 'ok' and r.get('val_overlap1_roc_auc') is not None]
+        if not rows:
+            return 1
+        rows.sort(key=lambda r: -float(r['val_overlap1_roc_auc']))
+        print('[test-winner] scoring only %s. Prefer --test-all. Test is not a selection metric.' % rows[0]['arm'])
+        return test_all([rows[0]['arm']])
     if args.one:
         return child(args.one)
     ids = args.arms or [arm['id'] for arm in ARMS]
     driver(ids)
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main() or 0)
