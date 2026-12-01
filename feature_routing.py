@@ -146,6 +146,8 @@ CUSTOM_OBJECTS = {
     'PositivePercentileScale': PositivePercentileScale,
     'StaticFirstStep': StaticFirstStep,
 }
+from scene_star import StarGraphStep
+CUSTOM_OBJECTS['StarGraphStep'] = StarGraphStep
 from temporal_encoders import CUSTOM_OBJECTS as _TEMPORAL_OBJECTS
 CUSTOM_OBJECTS.update(_TEMPORAL_OBJECTS)
 
@@ -283,6 +285,10 @@ def restore_routing(model, hyperparams):
     model.feature_target = hyperparams.get('feature_target', 'decoder')
     model.fusion = hyperparams.get('fusion', 'pie')
     model.branch_mode = hyperparams.get('branch_mode')
+    model.branch_mode = hyperparams.get('branch_mode')
+    model.branch_group_mode = hyperparams.get('branch_group_mode', getattr(model, 'branch_group_mode', 'separate'))
+    if 'use_scene_graph' in hyperparams:
+        model.use_scene_graph = bool(hyperparams.get('use_scene_graph'))
     model.branch_temporal_kind = hyperparams.get('branch_temporal_kind')
     model.branch_temporal_hp = hyperparams.get('branch_temporal_hp')
     model.branch_visual_encoder = hyperparams.get('branch_visual_encoder')

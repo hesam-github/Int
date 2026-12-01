@@ -2256,6 +2256,8 @@ FEATURE_EFFECT = {
     'flow_critical': 'leg-vs-torso flow. Recall cue only if the aux AUC stays above the fused model.',
     'flow_res': 'flow summary. In the last run its aux AUC stayed near 0.53.',
     'scene_critical': 'segformer relations. Last run aux AUC ~0.71, and fusion did not beat that branch.',
+    'sidewalk_rel': 'local unsigned sidewalk distance plus ankle-step cosine. Dim 2 is 0. Not a class one-hot.',
+    'scene_critical_sw': 'copy of scene_critical plus sidewalk_rel. Do not also select scene_critical.',
     'cw_node': 'ORACLE crosswalk. Last train gap on presence ~0.52. Strong positive correlate and a shortcut.',
     'tl_node': 'ORACLE traffic light. Presence gap ~0.47. Do not also select light_color.',
     'age_node': 'static. Last gap ~0.03. Unlikely to move recall or specificity.',
@@ -2361,6 +2363,28 @@ def _pick_pack_members(pack, members):
         return kept
 
 
+def interactive_pick_sidewalk_rel():
+    """Append-only sidewalk relation. Default n leaves every existing vector unchanged."""
+    print('\n[sidewalk_rel] relation_to_sidewalk is not Scene-STGCN.', flush=True)
+    print('  Scene-STGCN concatenates a class one-hot onto each object node, then runs an ST-Graph.', flush=True)
+    print('  Here the class is already the column index of scene_critical (sidewalk / light / sign).', flush=True)
+    print('  A constant class vector on the whole summary would add no information.', flush=True)
+    print('  This question only appends 4 numbers. scene (24) and scene_critical (16) are not edited.', flush=True)
+    print('  Dim 0 overlaps scene_critical dim 12 (that one is a full-map distance; this one is local and unsigned).', flush=True)
+    print('  The new number is dim 1: cosine of the ankle step with the direction away from the nearest sidewalk pixel.', flush=True)
+    print('  [n] add nothing  <-- default. Leave this on n inside branch_sweep.', flush=True)
+    print('  [s] new key sidewalk_rel (4). Pick it as its own branch so aux AUC is visible.', flush=True)
+    print('  [p] same as s, plus scene_critical_sw = concat copy, width 20. Original 16-d key stays.', flush=True)
+    while True:
+        raw = input('[sidewalk_rel] n/s/p [default: n]: ').strip().lower()
+        if raw in ('', 'n', 'no'):
+            print('[sidewalk_rel] off. No new key.', flush=True)
+            return 'n'
+        if raw in ('s', 'p'):
+            print('[sidewalk_rel] mode=%s. Do not compare this run with the 12-arm sweep as if the menu indices were the same.' % raw, flush=True)
+            return raw
+        print('  ! enter n, s or p.', flush=True)
+
 def interactive_pick_decoder_features(beh_seq, use_visual=True):
     feature_stds = print_feature_diagnostics(beh_seq)
     skip = {
@@ -2373,6 +2397,8 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
     human_labels = {'look', 'action', 'gesture', 'cross'}
     redundant = {'center'}
     hints = {
+        'sidewalk_rel': ' -- 4-d append-only. Does not replace scene_critical. Dim 0 is unsigned and local',
+        'scene_critical_sw': ' -- 20-d copy. scene_critical still exists. Do not select both',
         'pose_critical': ' -- 16 body ratios from COCO joints; not a sitting/phone label',
         'flow_critical': ' -- 8 leg-vs-torso flow relations; not an action label',
         'scene_critical': ' -- 16 relations to sidewalk / light / sign',

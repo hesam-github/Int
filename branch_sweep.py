@@ -105,11 +105,18 @@ class Tee:
 
 
 class Feeder:
-    """Answer every input() from the prompt text. A missing menu raises."""
+    """Answer every input() from the prompt text. A missing menu raises.
 
-    def __init__(self, arm, buf):
+    The audit line is written to the real stdout and the log file, not to
+    buf. decide() also drops any [feeder] line. Without both, the previous
+    prompt tag stays in the next buffer and the next menu receives the
+    previous answer.
+    """
+
+    def __init__(self, arm, buf, tee=None):
         self.arm = arm
         self.buf = buf
+        self.tee = tee
         self.audit = []
 
     def __call__(self, prompt=''):
@@ -117,9 +124,16 @@ class Feeder:
         self.buf.clear()
         ans = decide(text, self.arm)
         self.audit.append({'prompt': str(prompt).strip()[:160], 'answer': ans})
-        print('[feeder] %r  <= %s' % (ans, str(prompt).strip()[:100]), flush=True)
+        line = '[feeder] %r  <= %s\n' % (ans, str(prompt).strip()[:100])
+        if self.tee is None:
+            print(line, end='', flush=True)
+        else:
+            self.tee.stream.write(line)
+            self.tee.stream.flush()
+            if self.tee.logfile is not None and not self.tee.logfile.closed:
+                self.tee.logfile.write(line)
+                self.tee.logfile.flush()
         return ans
-
 
 def _menu_index(text, name):
     import re
@@ -132,7 +146,11 @@ def _menu_index(text, name):
 
 
 def decide(text, arm):
-    p = text
+    # A [feeder] echo contains the previous prompt tag. Matching it first
+    # hands the previous answer to the current menu.
+    p = '\n'.join(line for line in str(text).splitlines() if '[feeder]' not in line)
+    if '[sidewalk_rel]' in p and 'n/s/p' in p:
+        return 'n'
     if '[offline_features]' in p:
         return '0,1'
     if '[use_visual]' in p:
@@ -271,7 +289,7 @@ def child(spec_id):
     buf = []
     tee = Tee(sys.stdout, logf, buf)
     sys.stdout = tee
-    feeder = Feeder(arm, buf)
+    feeder = Feeder(arm, buf, tee)
     builtins.input = feeder
     t0, status, result, err = time.time(), 'ok', None, None
     print('[sweep] arm=%s star=%s feats=%s' % (arm['id'], arm['star'], arm['feats']), flush=True)

@@ -161,7 +161,17 @@ class PIEIntentExperiment(PIEIntent):
         self.normalize_decoder_bbox = bool(saved_hp.get('normalize_decoder_bbox', False))
         from feature_routing import restore_routing, CUSTOM_OBJECTS
 
-        restore_routing(self, saved_hp)            # sets use_visual, fusion, ...
+        restore_routing(self, saved_hp)
+        choices_path = os.path.join(model_path, 'choices.json')
+        if os.path.isfile(choices_path) and 'use_scene_graph' not in saved_hp:
+            with open(choices_path, encoding='utf-8') as fid:
+                saved_choices = json.load(fid)
+            saved_opts = saved_choices.get('opts') or {}
+            self.use_scene_graph = bool(saved_opts.get('use_scene_graph', False))
+            self.branch_group_mode = saved_opts.get('branch_group_mode') or 'separate'
+            print('[test_chunk] use_scene_graph=%s branch_group_mode=%s taken from choices.json' % (
+                self.use_scene_graph, self.branch_group_mode))
+        self.temporal_encoder = saved_hp.get('temporal_encoder')
         self.temporal_encoder = saved_hp.get('temporal_encoder')
         self.temporal_hp = saved_hp.get('temporal_hp') or {}
         self.load_model_config(configs[0])
@@ -176,10 +186,11 @@ class PIEIntentExperiment(PIEIntent):
         try:
             self.test_model = load_model(os.path.join(model_path, 'model.h5'),
                                          compile=False, custom_objects=CUSTOM_OBJECTS)
-        except Exception:
+        except Exception as exc:
+            print('[test_chunk] load_model failed (%s: %s). Rebuilding, then load_weights.' % (
+                type(exc).__name__, exc))
             self.test_model = self.get_model(train_params['model'])
             self.test_model.load_weights(os.path.join(model_path, 'model.h5'))
-
         if is_full():
             self.test_model.summary()
         else:

@@ -1031,12 +1031,16 @@ def attach_flow_critical(beh_seq, flow_root, key='flow_critical', verbose=True):
     return beh_seq
 
 def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, scale):
-    """Four numbers in the sidewalk frame, plus validity. Does not zero the geometry
-    of one cue because another cue is missing.
-      0 signed distance of the foot point to the nearest sidewalk pixel, in bbox heights
-      1 cosine of the ankle step with the sidewalk normal, or 0 if the step is missing
-      2 cosine of ego-compensated lower-body flow / bbox height with that normal
-      3 1 only when the normal and both ankles exist
+    """Four numbers. Does not edit any other feature.
+
+    0 unsigned distance from the foot point to the nearest sidewalk pixel
+      inside a local window, divided by bbox height. Not a signed inside/outside
+      distance. 0 if the window contains no sidewalk pixel.
+    1 cosine of the left-ankle step with (foot - nearest sidewalk), or 0
+    2 cosine of lower_flow_xy with that direction, or 0 if flow is absent
+    3 1 only when both ankles and that direction exist
+
+    xy must be in the same pixel space as the scaled bbox (label-map pixels).
     """
     out = np.zeros(4, np.float32)
     x1, y1, x2, y2 = [v * scale for v in bbox]
@@ -1069,3 +1073,105 @@ def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, 
             out[2] = float(np.dot(flow / nf, normal))
     out[3] = 1.0 if ankles_ok and np.linalg.norm(normal) > 0 else 0.0
     return out
+
+SIDEWALK_REL_DIM = 4
+
+
+def attach_sidewalk_relation(beh_seq, label_dir, pose_dir=None, key='sidewalk_rel',
+                             min_conf=0.3, min_bbox_height=0, cache_size=64, verbose=True):
+    """Write beh_seq[key] as (T, 4). Does not modify scene, scene_critical, pose,
+    pose_dyn, pose_critical, or any flow_* key.
+
+    Ankle coordinates are read from the pose npz in image pixels, then scaled into
+    the label map. The stored pose vector is not used, because bbox-relative x and y
+    are stretched by different factors and would distort the cosine.
+    Component 2 stays 0. flow_res[:2] is whole-body flow, not lower-body flow.
+    """
+    from functools import lru_cache
+    from PIL import Image
+
+    @lru_cache(maxsize=cache_size)
+    def load_label(sid, vid, fr):
+        f = os.path.join(label_dir, sid, vid, f'{fr:05d}.png')
+        return np.asarray(Image.open(f)) if os.path.isfile(f) else None
+
+    out = []
+    missing = no_window = total = ankle_ok = 0
+    for i, paths in enumerate(beh_seq['image']):
+        pose_rows, kpts = {}, None
+        if pose_dir is not None:
+            pid = beh_seq['ped_id'][i][0][0]
+            if '__aug' in pid:
+                raise AssertionError('attach_sidewalk_relation must run before augmentation')
+            sid0, vid0, _ = _parse_frame_path(paths[0])
+            pf = os.path.join(pose_dir, sid0, vid0, f'{pid}.npz')
+            if os.path.isfile(pf):
+                with np.load(pf) as z:
+                    pose_rows = {int(fr): r for r, fr in enumerate(z['frames'])}
+                    kpts = z['kpts']
+        track = []
+        prev_xy = None
+        prev_fr = None
+        for j, p in enumerate(paths):
+            total += 1
+            sid, vid, fr = _parse_frame_path(p)
+            lm = load_label(sid, vid, fr)
+            bbox = [float(v) for v in beh_seq['bbox'][i][j]]
+            h = max(bbox[3] - bbox[1], 1.0)
+            small = min_bbox_height > 0 and h < min_bbox_height
+            xy = np.zeros((NUM_KPTS, 2), np.float32)
+            ok = np.zeros(NUM_KPTS, dtype=bool)
+            scale = 1.0
+            if lm is not None:
+                scale = float(lm.shape[1]) / 1920.0
+            r = None if (kpts is None or small) else pose_rows.get(fr)
+            if r is not None:
+                k = kpts[r]
+                ok = k[:, 2] >= min_conf
+                xy = k[:, :2].astype(np.float32) * np.float32(scale)
+            use_prev = prev_xy if (prev_fr is not None and fr - prev_fr == 1) else None
+            if lm is None:
+                missing += 1
+                vec = np.zeros(SIDEWALK_REL_DIM, np.float32)
+            else:
+                vec = relation_to_sidewalk(lm, bbox, xy, ok, None, use_prev, scale)
+                if float(vec[0]) == 0.0 and float(vec[3]) == 0.0 and not np.any(lm[max(0, int(bbox[1] * scale) - 2): int(bbox[3] * scale) + 2, :] == 1):
+                    no_window += 1
+            if float(vec[3]) > 0.0:
+                ankle_ok += 1
+            track.append(vec.tolist())
+            prev_xy = xy[15].copy() if ok[15] else None
+            prev_fr = fr
+        out.append(track)
+    beh_seq[key] = out
+    if verbose:
+        print('[sidewalk_rel] appended key=%s dim=4. scene and scene_critical were not edited.' % key)
+        print('[sidewalk_rel] 0 unsigned local distance/bbox_h (NOT signed, NOT scene_critical dim 12).')
+        print('[sidewalk_rel] 1 cos(left-ankle step, foot-to-sidewalk). 2 is 0: no lower-body flow vector.')
+        print('[sidewalk_rel] 3 both ankles and a local sidewalk direction.')
+        print('[sidewalk_rel] missing label maps %d/%d; ankle-valid frames %d/%d.' % (
+            missing, total, ankle_ok, total))
+        print('[sidewalk_rel] this is not a Scene-STGCN class one-hot. Class is already the column index of scene_critical.')
+        print('[sidewalk_rel] NOT Scene-STGCN: no per-object node and no C_f concat.')
+    return beh_seq
+
+
+def append_scene_critical_sw(beh_seq, src='scene_critical', extra='sidewalk_rel',
+                             key='scene_critical_sw'):
+    """Copy concat. src and extra stay in the dict."""
+    if src not in beh_seq or extra not in beh_seq:
+        raise KeyError('need %s and %s before building %s' % (src, extra, key))
+    packed = []
+    for i in range(len(beh_seq['bbox'])):
+        a = np.asarray(beh_seq[src][i], dtype=np.float32)
+        b = np.asarray(beh_seq[extra][i], dtype=np.float32)
+        if a.shape[0] != b.shape[0]:
+            raise ValueError('%s length mismatch at track %d' % (key, i))
+        packed.append(np.concatenate([a, b], axis=1))
+    beh_seq[key] = packed
+    width = int(np.asarray(packed[0]).shape[-1])
+    print('[scene_critical_sw] copy concat %s + %s -> %s width=%d. Original keys kept.' % (
+        src, extra, key, width))
+    print('[scene_critical_sw] do not select %s and %s together; the 16 numbers would enter twice.' % (
+        src, key))
+    return beh_seq

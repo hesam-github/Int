@@ -465,6 +465,26 @@ def prepare_data(opts, data_opts, pie_path):
             attach_light_color(split, scene_dir, verbose=verbose)
 
         attach_with_cache('scene', splits, cache_path('scene_light1'), attach_scene_family)
+    from train_helpers import interactive_pick_sidewalk_rel
+    sidewalk_mode = interactive_pick_sidewalk_rel()
+    if sidewalk_mode in ('s', 'p'):
+        if 'scene' not in offline:
+            print('[sidewalk_rel] scene was not loaded. Nothing appended.')
+        elif opts['balance_mode'] == 'augmentation':
+            print('[sidewalk_rel] skipped. Augmented boxes are not paired with a moved sidewalk vector.')
+        else:
+            from extra_features import attach_sidewalk_relation, append_scene_critical_sw
+            pose_for_rel = pose_dir if 'pose' in offline else None
+
+            def attach_sw(split, verbose):
+                attach_sidewalk_relation(
+                    split, scene_dir, pose_dir=pose_for_rel,
+                    min_bbox_height=opts.get('pose_min_height', 0), verbose=verbose)
+                if sidewalk_mode == 'p':
+                    append_scene_critical_sw(split)
+
+            attach_with_cache(
+                'sidewalk_rel', splits, cache_path('sidewalk_rel_v1_' + sidewalk_mode), attach_sw)
 
     if 'flow' in offline and opts['balance_mode'] != 'augmentation':
         _require_dir(flow_dir, 'flow')
@@ -493,8 +513,9 @@ def prepare_data(opts, data_opts, pie_path):
         val_augment_mode=(opts['val_augment_mode'] or 'undersample_val'),
         data_seed=opts['data_seed'])
 
-    _feature_keys = ('pose', 'pose_dyn', 'pose_critical', 'scene', 'scene_critical', 'flow_bbox', 'flow_crop',
-                    'flow_ped', 'flow_rel_ped_crop', 'flow_rel_bbox_crop', 'flow_res', 'flow_critical')
+    _feature_keys = ('pose', 'pose_dyn', 'pose_critical', 'scene', 'scene_critical',
+                     'sidewalk_rel', 'scene_critical_sw', 'flow_bbox', 'flow_crop',
+                     'flow_ped', 'flow_rel_ped_crop', 'flow_rel_bbox_crop', 'flow_res', 'flow_critical')
     for _name, _split in (('train', train), ('val', val)):
         for _k in _feature_keys:
             if _k in _split:
