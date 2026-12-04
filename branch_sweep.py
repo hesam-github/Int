@@ -83,6 +83,12 @@ ARMS = [
     dict(id='star_pose_scrit', star=True, feats=['scene_star', 'pose_dyn', 'scene_critical'], sidewalk='n'),
     dict(id='scrit_sw', star=False, feats=['scene_critical', 'sidewalk_rel'], sidewalk='s'),
     dict(id='scrit_pcrit', star=False, feats=['scene_critical', 'pose_critical'], sidewalk='n'),
+    dict(id='scrit_sw2', star=False, feats=['scene_critical', 'sidewalk_rel'], sidewalk='s'),
+    dict(id='cwtl_sw2', star=False, feats=['cw_node', 'tl_node', 'sidewalk_rel'], sidewalk='s'),
+    dict(id='star_pose_sw2', star=True, feats=['scene_star', 'pose_dyn', 'sidewalk_rel'], sidewalk='s'),
+    dict(id='cwtl_pose_scrit_sw2', star=False,
+         feats=['cw_node', 'tl_node', 'pose_dyn', 'scene_critical', 'sidewalk_rel'], sidewalk='s'),
+    dict(id='cwtl_pcrit', star=False, feats=['cw_node', 'tl_node', 'pose_critical'], sidewalk='n'),
 ]
 ARM_BY_ID = {arm['id']: arm for arm in ARMS}
 
@@ -227,7 +233,7 @@ def decide(text, arm):
                 'train_helpers.interactive_pick_final_splits before this sweep.')
         return '3'
     if '[pose_scale]' in p:
-        return '0'
+        return '1'
     if '[pose_min_height]' in p and '0/1/2' in p:
         return '1'
     if '[tte]' in p:
@@ -427,6 +433,7 @@ def rank():
 ORACLE_ARMS = {
     'cwtl', 'cwtl_pose', 'cwtl_scrit', 'cwtl_pose_scrit',
     'star', 'star_pose', 'star_scrit', 'star_pose_scrit',
+    'cwtl_sw2', 'star_pose_sw2', 'cwtl_pose_scrit_sw2', 'cwtl_pcrit',
 }
 
 
