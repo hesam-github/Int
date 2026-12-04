@@ -1030,17 +1030,30 @@ def attach_flow_critical(beh_seq, flow_root, key='flow_critical', verbose=True):
               f'invalid frames {zero_frames}/{total} ({100 * zero_frames / max(total, 1):.1f}%)')
     return beh_seq
 
-def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, scale):
+def _foot_from_ankles(xy, ok):
+    """Mean of the ankles that pass confidence. None if both are missing."""
+    pts = []
+    if ok[15]:
+        pts.append(xy[15])
+    if ok[16]:
+        pts.append(xy[16])
+    if not pts:
+        return None
+    return np.mean(np.stack(pts, axis=0), axis=0).astype(np.float32)
+
+
+def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, scale,
+                         filled=False):
     """Four numbers. Does not edit any other feature.
 
-    0 unsigned distance from the foot point to the nearest sidewalk pixel
-      inside a local window, divided by bbox height. Not a signed inside/outside
-      distance. 0 if the window contains no sidewalk pixel.
-    1 cosine of the left-ankle step with (foot - nearest sidewalk), or 0
+    0 unsigned distance from the bbox foot to the nearest sidewalk pixel
+      inside a local window, divided by bbox height. 0 if that window has
+      no sidewalk pixel.
+    1 cosine of the ankle step with (foot - nearest sidewalk), or 0
     2 cosine of lower_flow_xy with that direction, or 0 if flow is absent
-    3 1 only when both ankles and that direction exist
-
-    xy must be in the same pixel space as the scaled bbox (label-map pixels).
+    3 1 if at least one ankle is valid on this frame and a sidewalk
+      direction exists; 0.5 if the step used a past ankle of this same
+      track (gap <= 5, never a future frame); else 0
     """
     out = np.zeros(4, np.float32)
     x1, y1, x2, y2 = [v * scale for v in bbox]
@@ -1051,7 +1064,7 @@ def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, 
     xa, xb = max(0, int(foot[0]) - r), min(W, int(foot[0]) + r)
     ya, yb = max(0, int(foot[1]) - r), min(H, int(foot[1]) + r)
     window = label_map[ya:yb, xa:xb]
-    ys, xs = np.where(window == 1)  # Cityscapes trainId sidewalk
+    ys, xs = np.where(window == 1)
     if len(xs) == 0:
         return out
     pts = np.stack([xs + xa, ys + ya], axis=1).astype(np.float32)
@@ -1060,9 +1073,10 @@ def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, 
     dist = float(np.linalg.norm(delta))
     normal = delta / dist if dist > 1.0 else np.zeros(2, np.float32)
     out[0] = dist / h
-    ankles_ok = bool(ok[15] and ok[16]) if ok is not None else False
-    if prev_ankle_xy is not None and ankles_ok and np.linalg.norm(normal) > 0:
-        step = xy[15] - prev_ankle_xy
+    live = _foot_from_ankles(xy, ok)
+    step_pt = live if live is not None else (prev_ankle_xy if filled else None)
+    if step_pt is not None and prev_ankle_xy is not None and np.linalg.norm(normal) > 0:
+        step = step_pt - prev_ankle_xy
         nstep = float(np.linalg.norm(step))
         if nstep > 1e-3:
             out[1] = float(np.dot(step / nstep, normal))
@@ -1071,21 +1085,23 @@ def relation_to_sidewalk(label_map, bbox, xy, ok, lower_flow_xy, prev_ankle_xy, 
         nf = float(np.linalg.norm(flow))
         if nf > 1e-6:
             out[2] = float(np.dot(flow / nf, normal))
-    out[3] = 1.0 if ankles_ok and np.linalg.norm(normal) > 0 else 0.0
+    if np.linalg.norm(normal) > 0 and live is not None:
+        out[3] = 1.0
+    elif np.linalg.norm(normal) > 0 and filled:
+        out[3] = 0.5
     return out
-
-SIDEWALK_REL_DIM = 4
 
 
 def attach_sidewalk_relation(beh_seq, label_dir, pose_dir=None, key='sidewalk_rel',
-                             min_conf=0.3, min_bbox_height=0, cache_size=64, verbose=True):
-    """Write beh_seq[key] as (T, 4). Does not modify scene, scene_critical, pose,
-    pose_dyn, pose_critical, or any flow_* key.
+                             min_conf=0.3, min_bbox_height=0, cache_size=64, verbose=True,
+                             fill_gap=5):
+    """Write beh_seq[key] as (T, 4). Does not modify scene or scene_critical.
 
-    Ankle coordinates are read from the pose npz in image pixels, then scaled into
-    the label map. The stored pose vector is not used, because bbox-relative x and y
-    are stretched by different factors and would distort the cosine.
-    Component 2 stays 0. flow_res[:2] is whole-body flow, not lower-body flow.
+    A frame is ankle-valid when at least one of COCO ankles 15 or 16 has
+    confidence >= min_conf. If neither does, the last valid ankle of this
+    track is reused only when it is 1..fill_gap frames in the past.
+    Future frames are never read. Component 2 stays 0: no lower-body flow
+    is passed in.
     """
     from functools import lru_cache
     from PIL import Image
@@ -1096,7 +1112,7 @@ def attach_sidewalk_relation(beh_seq, label_dir, pose_dir=None, key='sidewalk_re
         return np.asarray(Image.open(f)) if os.path.isfile(f) else None
 
     out = []
-    missing = no_window = total = ankle_ok = 0
+    missing = total = both = one = filled_n = none_n = 0
     for i, paths in enumerate(beh_seq['image']):
         pose_rows, kpts = {}, None
         if pose_dir is not None:
@@ -1112,47 +1128,51 @@ def attach_sidewalk_relation(beh_seq, label_dir, pose_dir=None, key='sidewalk_re
         track = []
         prev_xy = None
         prev_fr = None
-        for j, p in enumerate(paths):
+        for p in paths:
             total += 1
             sid, vid, fr = _parse_frame_path(p)
             lm = load_label(sid, vid, fr)
-            bbox = [float(v) for v in beh_seq['bbox'][i][j]]
+            bbox = [float(v) for v in beh_seq['bbox'][i][len(track)]]
             h = max(bbox[3] - bbox[1], 1.0)
             small = min_bbox_height > 0 and h < min_bbox_height
             xy = np.zeros((NUM_KPTS, 2), np.float32)
             ok = np.zeros(NUM_KPTS, dtype=bool)
-            scale = 1.0
-            if lm is not None:
-                scale = float(lm.shape[1]) / 1920.0
+            scale = float(lm.shape[1]) / 1920.0 if lm is not None else 1.0
             r = None if (kpts is None or small) else pose_rows.get(fr)
             if r is not None:
                 k = kpts[r]
                 ok = k[:, 2] >= min_conf
                 xy = k[:, :2].astype(np.float32) * np.float32(scale)
-            use_prev = prev_xy if (prev_fr is not None and fr - prev_fr == 1) else None
+            live = _foot_from_ankles(xy, ok)
+            gap = None if prev_fr is None else fr - prev_fr
+            filled = live is None and prev_xy is not None and gap is not None and 1 <= gap <= fill_gap
             if lm is None:
                 missing += 1
                 vec = np.zeros(SIDEWALK_REL_DIM, np.float32)
             else:
-                vec = relation_to_sidewalk(lm, bbox, xy, ok, None, use_prev, scale)
-                if float(vec[0]) == 0.0 and float(vec[3]) == 0.0 and not np.any(lm[max(0, int(bbox[1] * scale) - 2): int(bbox[3] * scale) + 2, :] == 1):
-                    no_window += 1
-            if float(vec[3]) > 0.0:
-                ankle_ok += 1
+                vec = relation_to_sidewalk(
+                    lm, bbox, xy, ok, None, prev_xy, scale, filled=filled)
+            n_ank = int(ok[15]) + int(ok[16])
+            if n_ank == 2:
+                both += 1
+            elif n_ank == 1:
+                one += 1
+            elif filled and float(vec[3]) == 0.5:
+                filled_n += 1
+            else:
+                none_n += 1
             track.append(vec.tolist())
-            prev_xy = xy[15].copy() if ok[15] else None
-            prev_fr = fr
+            if live is not None:
+                prev_xy = live.copy()
+                prev_fr = fr
         out.append(track)
     beh_seq[key] = out
     if verbose:
-        print('[sidewalk_rel] appended key=%s dim=4. scene and scene_critical were not edited.' % key)
-        print('[sidewalk_rel] 0 unsigned local distance/bbox_h (NOT signed, NOT scene_critical dim 12).')
-        print('[sidewalk_rel] 1 cos(left-ankle step, foot-to-sidewalk). 2 is 0: no lower-body flow vector.')
-        print('[sidewalk_rel] 3 both ankles and a local sidewalk direction.')
-        print('[sidewalk_rel] missing label maps %d/%d; ankle-valid frames %d/%d.' % (
-            missing, total, ankle_ok, total))
-        print('[sidewalk_rel] this is not a Scene-STGCN class one-hot. Class is already the column index of scene_critical.')
-        print('[sidewalk_rel] NOT Scene-STGCN: no per-object node and no C_f concat.')
+        print('[sidewalk_rel] key=%s dim=4. scene and scene_critical were not edited.' % key)
+        print('[sidewalk_rel] valid = one or both ankles. fill = past ankle only, gap<=%d.' % fill_gap)
+        print('[sidewalk_rel] both=%d one=%d filled=%d neither=%d missing_maps=%d total=%d' % (
+            both, one, filled_n, none_n, missing, total))
+        print('[sidewalk_rel] dim3=1 live ankle, dim3=0.5 causal fill, dim3=0 no step. dim2 stays 0.')
     return beh_seq
 
 

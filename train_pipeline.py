@@ -484,7 +484,7 @@ def prepare_data(opts, data_opts, pie_path):
                     append_scene_critical_sw(split)
 
             attach_with_cache(
-                'sidewalk_rel', splits, cache_path('sidewalk_rel_v1_' + sidewalk_mode), attach_sw)
+                'sidewalk_rel', splits, cache_path('sidewalk_rel_v2_' + sidewalk_mode), attach_sw)
 
     if 'flow' in offline and opts['balance_mode'] != 'augmentation':
         _require_dir(flow_dir, 'flow')

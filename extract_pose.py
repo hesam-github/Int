@@ -10,7 +10,8 @@ from PIL import Image
 
 PIE_PATH = r'D:\PIE codes\PIE_dataset'
 CODE_DIR = r'D:\PIE codes\PIE'          # folder that contains pie_data_Hesam.py, utils.py, extra_features.py
-OUT_DIR = os.path.join(PIE_PATH, 'extra', 'pose')
+OUT_DIR = os.path.join(PIE_PATH, 'extra', 'pose_640')
+IMGSZ = 640
 MODEL_NAME = 'yolov8m-pose.pt'          # downloaded automatically on first use
 LIMIT_TRACKS = None                        # smoke test first; set to None for the full run
 
@@ -30,7 +31,7 @@ def pose_for_track(model, paths, boxes, out_dir, ped_id):
         if x2 - x1 >= 8 and y2 - y1 >= 8:
             crop = np.asarray(Image.open(p).convert('RGB').crop((x1, y1, x2, y2)))
             crop = np.ascontiguousarray(crop[:, :, ::-1])      # ultralytics expects BGR for numpy input
-            res = model.predict(crop, imgsz=256, verbose=False)[0]
+            res = model.predict(crop, imgsz=IMGSZ, verbose=False)[0]
             if res.keypoints is not None and len(res.boxes) > 0:
                 ctr = np.array([(x2 - x1) / 2, (y2 - y1) / 2])
                 i = int(np.argmin(np.linalg.norm(res.boxes.xywh[:, :2].cpu().numpy() - ctr, axis=1)))
