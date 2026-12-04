@@ -66,20 +66,23 @@ DATA_OPTS = {
     'encoder_input_type': [], 'decoder_input_type': ['bbox'], 'output_type': ['intention_binary'],
 }
 
-# 3 x 2 x 2. scene wiring x pose_dyn x scene_critical. bbox is always the core.
+# 3 x 2 x 2 already scored. Do not retrain those ids.
+# Two new honest arms only. Compare each with scrit val 0.7132, not with oracle arms.
 ARMS = [
-    dict(id='bbox', star=False, feats=[]),
-    dict(id='pose', star=False, feats=['pose_dyn']),
-    dict(id='scrit', star=False, feats=['scene_critical']),
-    dict(id='pose_scrit', star=False, feats=['pose_dyn', 'scene_critical']),
-    dict(id='cwtl', star=False, feats=['cw_node', 'tl_node']),
-    dict(id='cwtl_pose', star=False, feats=['cw_node', 'tl_node', 'pose_dyn']),
-    dict(id='cwtl_scrit', star=False, feats=['cw_node', 'tl_node', 'scene_critical']),
-    dict(id='cwtl_pose_scrit', star=False, feats=['cw_node', 'tl_node', 'pose_dyn', 'scene_critical']),
-    dict(id='star', star=True, feats=['scene_star']),
-    dict(id='star_pose', star=True, feats=['scene_star', 'pose_dyn']),
-    dict(id='star_scrit', star=True, feats=['scene_star', 'scene_critical']),
-    dict(id='star_pose_scrit', star=True, feats=['scene_star', 'pose_dyn', 'scene_critical']),
+    dict(id='bbox', star=False, feats=[], sidewalk='n'),
+    dict(id='pose', star=False, feats=['pose_dyn'], sidewalk='n'),
+    dict(id='scrit', star=False, feats=['scene_critical'], sidewalk='n'),
+    dict(id='pose_scrit', star=False, feats=['pose_dyn', 'scene_critical'], sidewalk='n'),
+    dict(id='cwtl', star=False, feats=['cw_node', 'tl_node'], sidewalk='n'),
+    dict(id='cwtl_pose', star=False, feats=['cw_node', 'tl_node', 'pose_dyn'], sidewalk='n'),
+    dict(id='cwtl_scrit', star=False, feats=['cw_node', 'tl_node', 'scene_critical'], sidewalk='n'),
+    dict(id='cwtl_pose_scrit', star=False, feats=['cw_node', 'tl_node', 'pose_dyn', 'scene_critical'], sidewalk='n'),
+    dict(id='star', star=True, feats=['scene_star'], sidewalk='n'),
+    dict(id='star_pose', star=True, feats=['scene_star', 'pose_dyn'], sidewalk='n'),
+    dict(id='star_scrit', star=True, feats=['scene_star', 'scene_critical'], sidewalk='n'),
+    dict(id='star_pose_scrit', star=True, feats=['scene_star', 'pose_dyn', 'scene_critical'], sidewalk='n'),
+    dict(id='scrit_sw', star=False, feats=['scene_critical', 'sidewalk_rel'], sidewalk='s'),
+    dict(id='scrit_pcrit', star=False, feats=['scene_critical', 'pose_critical'], sidewalk='n'),
 ]
 ARM_BY_ID = {arm['id']: arm for arm in ARMS}
 
@@ -150,7 +153,7 @@ def decide(text, arm):
     # hands the previous answer to the current menu.
     p = '\n'.join(line for line in str(text).splitlines() if '[feeder]' not in line)
     if '[sidewalk_rel]' in p and 'n/s/p' in p:
-        return 'n'
+        return arm.get('sidewalk', 'n')
     if '[offline_features]' in p:
         return '0,1'
     if '[use_visual]' in p:
@@ -436,11 +439,14 @@ def _score_test(row):
     real_out = sys.stdout
     sys.stdout = Tee(real_out, None, buf)
 
+    spec = ARM_BY_ID.get(row.get('arm'), {})
+    sidewalk_ans = spec.get('sidewalk', 'n')
+
     def _input(prompt=''):
         text = ''.join(buf) + str(prompt)
         buf.clear()
         if '[sidewalk_rel]' in text and 'n/s/p' in text:
-            ans = 'n'
+            ans = sidewalk_ans
         elif '[pedestrian attributes]' in text or "Enter comma-separated indices, 'a' or 'n'" in text:
             ans = 'n'
         elif '[scene] 0, a, or' in text:

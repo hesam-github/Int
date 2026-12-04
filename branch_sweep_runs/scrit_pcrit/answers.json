@@ -1,0 +1,194 @@
+[
+  {
+    "prompt": "[offline_features]:",
+    "answer": "0,1"
+  },
+  {
+    "prompt": "[use_visual] y/n [default: y]:",
+    "answer": "y"
+  },
+  {
+    "prompt": "[backbone] 0/1/2 [default 0]:",
+    "answer": "0"
+  },
+  {
+    "prompt": "Select [1-9] (default pie_convlstm):",
+    "answer": "5"
+  },
+  {
+    "prompt": "Select [1-4] (default 1):",
+    "answer": "4"
+  },
+  {
+    "prompt": "[grouping] 0 or a list such as 1,2 [default: 0]:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[scene_star] y/n [default: n]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[branch] replace the visual temporal block? [y/N]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[branch] replace the per-branch LSTM? [y/N]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[bbox_mode] 0/1 [default: 0]:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[visual_norm] y/n [default: n]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[visual_percentile] use positive-percentile scaling (q=99, no center/clip)? [y/N]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[capacity] select preset [0-5, default 0]:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[capacity] add log1p to VGG features before the ConvLSTM (tail test)? [y/N]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[capacity] ConvLSTM return_sequences=True? (sequence of maps instead of last step only) [y/N]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[log_mode] enter a number from the list above [default: 0 -> 'clean']:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[log_mode] enter a number from the list above [default: 0 -> 'clean']:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[balance_mode] enter a number from the list above [default: 0 -> 'augmentation']:",
+    "answer": "2"
+  },
+  {
+    "prompt": "[monitor_metric] enter a number from the list above [default: 0 -> 'val_nll']:",
+    "answer": "1"
+  },
+  {
+    "prompt": "Select [0/1] (default 0):",
+    "answer": "0"
+  },
+  {
+    "prompt": "[loss_function] enter a number from the list above [default: 0]:",
+    "answer": "4"
+  },
+  {
+    "prompt": "[bce_plus_focal] gamma [default: 2.0]:",
+    "answer": ""
+  },
+  {
+    "prompt": "[bce_plus_focal] focal_weight [default: 1.0]:",
+    "answer": ""
+  },
+  {
+    "prompt": "choice [0/1] [default: 0]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "custom pos_weight [default: 1.0]:",
+    "answer": "0.6"
+  },
+  {
+    "prompt": "[clip_mode] enter a number from the list above [default: 0 -> 'clipvalue']:",
+    "answer": "3"
+  },
+  {
+    "prompt": "[weight_decay] enter a value [default: 0.0] (non-zero will be rejected in this environment):",
+    "answer": "3"
+  },
+  {
+    "prompt": "Choose [1/2] (Enter = sigmoid):",
+    "answer": ""
+  },
+  {
+    "prompt": "[normalize_bbox] 0/1 [default: 1]:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[plateau] use ReduceLROnPlateau? [Y/n]:",
+    "answer": "y"
+  },
+  {
+    "prompt": "[eval_every] enter a number from the list above [default: 1]:",
+    "answer": "4"
+  },
+  {
+    "prompt": "[final_eval] 0, 1, 2 or 3 [default: 0]:",
+    "answer": "3"
+  },
+  {
+    "prompt": "[pose_scale] 0/1 [default: 0]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "[pose_min_height] 0/1/2 [default: 0]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "[tte] attach time-to-event? (annotation-derived future information: ablation only) [y/N]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[data_split_type] enter a number from the list above [default: 0 -> 'default']:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[seed] train seed (non-negative int) [default: 1]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "[seed] shuffle seed (non-negative int) [default: 1]:",
+    "answer": ""
+  },
+  {
+    "prompt": "[seed] data seed (non-negative int) [default: 42]:",
+    "answer": "42"
+  },
+  {
+    "prompt": "[sidewalk_rel] n/s/p [default: n]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "Enter comma-separated indices, 'a' or 'n' [default: n]:",
+    "answer": "n"
+  },
+  {
+    "prompt": "[scene] 0, a, or indices such as 3,6 [default: 0]:",
+    "answer": "0"
+  },
+  {
+    "prompt": "[decoder_features] extra indices, comma-separated (e.g. 1,3) [default: 0]:",
+    "answer": "11,9"
+  },
+  {
+    "prompt": "[extra_norm] 0/1 [default: 0]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "[scene_critical] 0..7 [default: 1]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "[pose_critical] 0..7 [default: 1]:",
+    "answer": "1"
+  },
+  {
+    "prompt": "aux_loss_weight (default 0.0):",
+    "answer": "0.25"
+  },
+  {
+    "prompt": "[run_name] enter an OPTIONAL prefix for this NEW run (prepended to the auto hyperparameter tag 'gated_add_BAttnT4_bin_defaultSplit') [default: no prefix -> 'gat",
+    "answer": "sw_scrit_pcrit"
+  }
+]

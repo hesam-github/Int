@@ -1,0 +1,289 @@
+[
+  {
+    "arm": "star_pose",
+    "oracle": true,
+    "feats": [
+      "scene_star",
+      "pose_dyn"
+    ],
+    "val_overlap1_roc_auc": 0.7516159404789208,
+    "val_overlap1_recall": 0.7984532828282829,
+    "val_overlap1_specificity": 0.6140112555792742,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_star_pose_Star_gated_add_BAttnT5_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8339148667989325,
+      "recall": 0.8759782821365681,
+      "specificity": 0.6045597484276729,
+      "precision": 0.9104936702425136,
+      "f1": 0.8929025502954154,
+      "accuracy": 0.8274421593830334,
+      "pr_auc": 0.947547946644721,
+      "nll": 0.4830512390737371
+    }
+  },
+  {
+    "arm": "cwtl",
+    "oracle": true,
+    "feats": [
+      "cw_node",
+      "tl_node"
+    ],
+    "val_overlap1_roc_auc": 0.7495766385718234,
+    "val_overlap1_recall": 0.7372159090909091,
+    "val_overlap1_specificity": 0.6875606442848826,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_cwtl_gated_add_BAttnT4_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.83158879199164,
+      "recall": 0.8274065740559577,
+      "specificity": 0.7265274034141959,
+      "precision": 0.9328572216401037,
+      "f1": 0.8769733260751225,
+      "accuracy": 0.8093669665809768,
+      "pr_auc": 0.9471661822532321,
+      "nll": 0.4214190628447215
+    }
+  },
+  {
+    "arm": "star_scrit",
+    "oracle": true,
+    "feats": [
+      "scene_star",
+      "scene_critical"
+    ],
+    "val_overlap1_roc_auc": 0.7471145112340168,
+    "val_overlap1_recall": 0.7680713383838383,
+    "val_overlap1_specificity": 0.606054725402678,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_star_scrit_Star_gated_add_BAttnT5_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8342374353920678,
+      "recall": 0.8770543924867932,
+      "specificity": 0.5873764600179695,
+      "precision": 0.9070696850891615,
+      "f1": 0.8918095569675342,
+      "accuracy": 0.8252530526992288,
+      "pr_auc": 0.9497618908508214,
+      "nll": 0.4491636944589248
+    }
+  },
+  {
+    "arm": "cwtl_pose_scrit",
+    "oracle": true,
+    "feats": [
+      "cw_node",
+      "tl_node",
+      "pose_dyn",
+      "scene_critical"
+    ],
+    "val_overlap1_roc_auc": 0.737761340113732,
+    "val_overlap1_recall": 0.8319917929292929,
+    "val_overlap1_specificity": 0.4907820686978459,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_cwtl_pose_scrit_gated_add_BAttnT6_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8580517509052845,
+      "recall": 0.9008021913519859,
+      "specificity": 0.6153414195867026,
+      "precision": 0.914921628536652,
+      "f1": 0.9078070121387639,
+      "accuracy": 0.8497549807197944,
+      "pr_auc": 0.9537588330289791,
+      "nll": 0.4455601906768943
+    }
+  },
+  {
+    "arm": "cwtl_scrit",
+    "oracle": true,
+    "feats": [
+      "cw_node",
+      "tl_node",
+      "scene_critical"
+    ],
+    "val_overlap1_roc_auc": 0.7349962210647126,
+    "val_overlap1_recall": 0.806344696969697,
+    "val_overlap1_specificity": 0.5889772947797399,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_cwtl_scrit_gated_add_BAttnT5_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8252969059915694,
+      "recall": 0.8785218156916454,
+      "specificity": 0.6036612758310872,
+      "precision": 0.9105449936628643,
+      "f1": 0.8942468072394135,
+      "accuracy": 0.8293701799485861,
+      "pr_auc": 0.9380128283773932,
+      "nll": 0.42770536775091245
+    }
+  },
+  {
+    "arm": "cwtl_pose",
+    "oracle": true,
+    "feats": [
+      "cw_node",
+      "tl_node",
+      "pose_dyn"
+    ],
+    "val_overlap1_roc_auc": 0.7288319362482774,
+    "val_overlap1_recall": 0.8192866161616161,
+    "val_overlap1_specificity": 0.5513293227246264,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_cwtl_pose_gated_add_BAttnT5_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8422527416071216,
+      "recall": 0.889576403834866,
+      "specificity": 0.6264600179694519,
+      "precision": 0.9162195521297766,
+      "f1": 0.9027014282700684,
+      "accuracy": 0.8425249035989717,
+      "pr_auc": 0.9416302886082423,
+      "nll": 0.41923610651197185
+    }
+  },
+  {
+    "arm": "star_pose_scrit",
+    "oracle": true,
+    "feats": [
+      "scene_star",
+      "pose_dyn",
+      "scene_critical"
+    ],
+    "val_overlap1_roc_auc": 0.7245068118846136,
+    "val_overlap1_recall": 0.8902304292929293,
+    "val_overlap1_specificity": 0.379584707937124,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_star_pose_scrit_Star_gated_add_BAttnT6_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8342804742027089,
+      "recall": 0.9327431031109372,
+      "specificity": 0.4687780772686433,
+      "precision": 0.8896612858075954,
+      "f1": 0.9106929652800994,
+      "accuracy": 0.8497750642673522,
+      "pr_auc": 0.9449080835471709,
+      "nll": 0.37237188059043735
+    }
+  },
+  {
+    "arm": "star",
+    "oracle": true,
+    "feats": [
+      "scene_star"
+    ],
+    "val_overlap1_roc_auc": 0.7183295253010409,
+    "val_overlap1_recall": 0.9141414141414141,
+    "val_overlap1_specificity": 0.2841063458179701,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_star_Star_gated_add_BAttnT4_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.8314153265497861,
+      "recall": 0.9478820191743299,
+      "specificity": 0.37264150943396224,
+      "precision": 0.8740274676950138,
+      "f1": 0.9094578263777264,
+      "accuracy": 0.845015263496144,
+      "pr_auc": 0.9483976105652241,
+      "nll": 0.3684698610002002
+    }
+  },
+  {
+    "arm": "scrit",
+    "oracle": false,
+    "feats": [
+      "scene_critical"
+    ],
+    "val_overlap1_roc_auc": 0.7132193790466277,
+    "val_overlap1_recall": 0.727667297979798,
+    "val_overlap1_specificity": 0.6318649330487095,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_scrit_gated_add_BAttnT3_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.7468349389399886,
+      "recall": 0.8556300136959499,
+      "specificity": 0.48304132973944297,
+      "precision": 0.8837273921390321,
+      "f1": 0.8694517620160048,
+      "accuracy": 0.7890022493573264,
+      "pr_auc": 0.9205265016715881,
+      "nll": 0.5260586013918116
+    }
+  },
+  {
+    "arm": "pose",
+    "oracle": false,
+    "feats": [
+      "pose_dyn"
+    ],
+    "val_overlap1_roc_auc": 0.6691350958032685,
+    "val_overlap1_recall": 0.7398200757575758,
+    "val_overlap1_specificity": 0.4913642538327188,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_pose_gated_add_BAttnT3_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.7455279258788234,
+      "recall": 0.7972265701428292,
+      "specificity": 0.5606469002695418,
+      "precision": 0.8928483387657837,
+      "f1": 0.8423323901443208,
+      "accuracy": 0.754920469151671,
+      "pr_auc": 0.9153087384740974,
+      "nll": 0.564847584724722
+    }
+  },
+  {
+    "arm": "pose_scrit",
+    "oracle": false,
+    "feats": [
+      "pose_dyn",
+      "scene_critical"
+    ],
+    "val_overlap1_roc_auc": 0.6583989516747133,
+    "val_overlap1_recall": 0.009864267676767676,
+    "val_overlap1_specificity": 0.9887444207257908,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_pose_scrit_gated_add_BAttnT4_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.6967695363733736,
+      "recall": 0.010076306006652318,
+      "specificity": 0.9946091644204852,
+      "precision": 0.8956521739130435,
+      "f1": 0.01992841249879075,
+      "accuracy": 0.18613431876606684,
+      "pr_auc": 0.8986846541454429,
+      "nll": 0.9116150071396659
+    }
+  },
+  {
+    "arm": "bbox",
+    "oracle": false,
+    "feats": [],
+    "val_overlap1_roc_auc": 0.6549328704520462,
+    "val_overlap1_recall": 1.0,
+    "val_overlap1_specificity": 0.0,
+    "run_dir": "D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_bbox_gated_add_BAttnT2_bin_defaultSplit",
+    "status": "ok",
+    "error": "",
+    "test": {
+      "roc_auc": 0.6131160282386896,
+      "recall": 1.0,
+      "specificity": 0.0,
+      "precision": 0.8211760925449871,
+      "f1": 0.901808557565064,
+      "accuracy": 0.8211760925449871,
+      "pr_auc": 0.8678579664446738,
+      "nll": 0.49405802307008123
+    }
+  }
+]
