@@ -214,9 +214,9 @@ def pick_run_options(hp):
     print('  [0] binary   intention_prob > 0.5                         <-- default')
     print('  [1] 3-class  same human probability, three equal bins')
     print('      0 if p<1/3 (no cross), 1 if p<2/3 (unsure), 2 otherwise (cross).')
-    print('      This is only the binning used by Diving Deeper.')
-    print('      It is not their sample length, overlap, or reported table.')
-    print('      Loss is categorical_crossentropy. The binary loss menu is not asked.')
+    print('      Bins are Diving Deeper: p<1/3 no-cross, p<2/3 unsure, else cross.')
+    print('      The next menu sets the window. Binary papers are not offered.')
+    print('      The binary loss menu is not asked.')
     task_raw = input('Select [0/1] (default 0): ').strip()
     opts['task'] = '3class' if task_raw == '1' else 'binary'
     print(f"[config] TASK = {opts['task']}")
@@ -389,73 +389,83 @@ def attach_with_cache(family, splits, path, attach_fn):
     print(f"[offline] {family}: saved cache ({os.path.basename(path)})")
 
 def interactive_pick_sampling_protocol(task):
-    """Chooses the windowing that actually reaches get_tracks and final eval.
-
-    The positive rate is not an input. It is counted after the windows exist.
-    """
-    print('\n--- sampling protocol ---')
-    print('  [0] own  -- DATA_OPTS unchanged. Binary final eval stays overlap=1.')
-    print('      Not ClipCross Table 1. Not Diving Deeper Table II.')
-    print('  [1] clipcross -- PIE intention, 2.0s window, 0.6s overlap.')
-    print('      obs=60, seq_overlap_rate=0.3, stride=42, min_track_size=60.')
-    print('      Published test: 807 non-cross + 1975 cross = 2782.')
-    print('      Table 1 competitors were retested on this set, not on their')
-    print('      original crossing-prediction windows. Final eval uses 0.3, not 1.')
-    print('      Does not copy CLIP. obs=60 rebuilds the VGG cache.')
-    print('  [2] diving_deeper -- obs=15, overlap=0.3, stride=10.')
-    print('      Published windows: train 8213, val 2299, test 6472.')
-    print('      That table is 3-class. Final eval uses 0.3, not 1.')
+    """One menu per task. Matching windows is what makes the table comparison valid."""
+    print('\n--- sampling protocol (%s) ---' % task)
     if task == '3class':
-        print('  This run is 3-class. Choice [1] is not Table 1.')
+        print('  [0] own -- DATA_OPTS unchanged. Final eval uses that same overlap.')
+        print('  [1] diving_deeper -- intention table. obs=15, overlap=0.3, stride=10.')
+        print('      Their counts: train 8213, val 2299, test 6472.')
+        print('      Your features stay. Put your metrics beside that table.')
+        raw = input('[sampling_protocol] 0/1 [default 0]: ').strip()
+        name = 'diving_deeper' if raw == '1' else 'own'
+        if raw not in ('', '0', '1'):
+            print('  ! unknown answer, using own.')
+            name = 'own'
     else:
-        print('  This run is binary. Choice [2] is not Table II.')
-    raw = input('[sampling_protocol] 0/1/2 [default 0]: ').strip()
-    if raw == '1':
-        name = 'clipcross'
-    elif raw == '2':
-        name = 'diving_deeper'
-    elif raw in ('', '0'):
-        name = 'own'
-    else:
-        print('  ! unknown answer, using own.')
-        name = 'own'
+        print('  [0] own -- DATA_OPTS unchanged. Final eval stays overlap=1.')
+        print('  [1] clipcross -- PIE column, including the methods they retrained.')
+        print('      obs=60, overlap=0.3, stride=42. Their test: 807 + 1975 = 2782.')
+        print('      Your features stay. Put your metrics beside that column.')
+        print('  [2] scene_stgcn -- obs=15, train overlap=0.5, val/test overlap=0.')
+        print('      Your features stay. Put your binary metrics beside their table.')
+        raw = input('[sampling_protocol] 0/1/2 [default 0]: ').strip()
+        name = {'1': 'clipcross', '2': 'scene_stgcn'}.get(raw, 'own')
+        if raw not in ('', '0', '1', '2'):
+            print('  ! unknown answer, using own.')
+            name = 'own'
     print('[config] SAMPLING_PROTOCOL = %s' % name)
     return name
 
 
 def apply_sampling_protocol(data_opts, opts):
-    """Writes the protocol into the dict get_tracks and test_chunk read."""
+    """Writes the lengths and overlaps that training and final eval read."""
     name = opts.get('sampling_protocol', 'own')
+    task = opts.get('task', 'binary')
+    if task == '3class' and name not in ('own', 'diving_deeper'):
+        name = 'own'
+    if task != '3class' and name == 'diving_deeper':
+        name = 'own'
     data_opts['sampling_protocol'] = name
     if name == 'own':
-        print('[protocol] own. DATA_OPTS kept. Binary final eval stays overlap=1.')
+        if task == '3class':
+            print('[protocol] own 3-class. DATA_OPTS kept. Final eval uses that overlap.')
+        else:
+            print('[protocol] own binary. DATA_OPTS kept. Final eval stays overlap=1.')
         return
     if name == 'clipcross':
         data_opts['max_size_observe'] = 60
         data_opts['min_track_size'] = 60
         data_opts['seq_overlap_rate'] = 0.3
-        print('[protocol] ClipCross window: obs=60 (2.0s), overlap rate=0.3 (0.6s), stride=42.')
-        print('[protocol] published train 1020+1674=2694; test 807+1975=2782; pos rate 0.710.')
-        print('[protocol] positive rate is not forced. Default split keeps set05/set06 as val.')
-        print('[protocol] final eval uses overlap 0.3. This is not a CLIP model.')
-        print('[protocol] obs=60 is 4x the VGG sequence. If the GPU runs out of memory, lower batch_size.')
-        if opts.get('task') != 'binary':
-            print('[protocol] Table 1 is binary. Do not cite it for this run.')
-        if opts.get('balance_mode') != 'none':
-            print('[protocol] balancing is on, so the published class prior will not appear.')
+        data_opts['val_overlap_rate'] = 0.3
+        data_opts['test_overlap_rate'] = 0.3
+        print('[protocol] ClipCross sampling: obs=60, overlap=0.3 on train, val and test.')
+        print('[protocol] target test = 807 non-cross + 1975 cross. Your features stay.')
+        print('[protocol] set05/set06 stay in val, so train need not be 2694.')
+        print('[protocol] obs=60 is 4x the VGG sequence. Lower batch_size if memory runs out.')
+        return
+    if name == 'scene_stgcn':
+        data_opts['max_size_observe'] = 15
+        data_opts['min_track_size'] = 15
+        data_opts['seq_overlap_rate'] = 0.5
+        data_opts['val_overlap_rate'] = 0.0
+        data_opts['test_overlap_rate'] = 0.0
+        print('[protocol] Scene-STGCN sampling: obs=15, train overlap=0.5, val/test overlap=0.')
+        print('[protocol] Your features stay. Compare the binary metrics with their table.')
+        if opts.get('use_scene_graph'):
+            print('[protocol] caption: this run uses annotated scene boxes, as their graph does.')
+        else:
+            print('[protocol] caption: this run keeps your features and does not add their annotation boxes.')
         return
     if name == 'diving_deeper':
         data_opts['max_size_observe'] = 15
         data_opts['min_track_size'] = 15
         data_opts['seq_overlap_rate'] = 0.3
-        print('[protocol] Diving Deeper window: obs=15, overlap=0.3, stride=10.')
-        print('[protocol] published counts: train 8213, val 2299, test 6472.')
-        print('[protocol] final eval uses overlap 0.3.')
-        if opts.get('task') != '3class':
-            print('[protocol] Table II is 3-class. Do not cite it for this binary run.')
+        data_opts['val_overlap_rate'] = 0.3
+        data_opts['test_overlap_rate'] = 0.3
+        print('[protocol] Diving Deeper intention sampling: obs=15, overlap=0.3 everywhere.')
+        print('[protocol] targets train/val/test = 8213/2299/6472. Your features stay.')
         return
     raise ValueError('unknown sampling_protocol: %s' % name)
-
 
 def prepare_data(opts, data_opts, pie_path):
     """Sequences, optional offline features, balancing, velocity, and the final loss object."""
@@ -1107,9 +1117,13 @@ def train_and_report(model, opts, hp, data, paths):
     if os.path.exists(history_path):
         with open(history_path, 'rb') as fid:
             history = pickle.load(fid)
-        print(f"[note] per-epoch metrics below use seq_overlap_rate="
-              f"{d_opts['seq_overlap_rate']} (training overlap) -- "
-              f"NOT comparable to the overlap=1 final evaluation numbers below.")
+        protocol = d_opts.get('sampling_protocol', 'own')
+        if protocol == 'own':
+            print(f"[note] per-epoch overlap={d_opts['seq_overlap_rate']}. "
+                  f"Final eval of this own protocol uses overlap=1.")
+        else:
+            print(f"[note] protocol={protocol}. Final eval uses the same sampling "
+                  f"as training. Compare that table with the paper. Your features stay.")
         print_full_history_table(history)
         if is_full():
             print_best_epoch_summary(
@@ -1193,8 +1207,14 @@ def evaluate_run(model, data, saved, paths, history, hp):
         print('[plot] comparison drawn only for selected splits: %s. '
               'Loss and epoch curves still use history.' % sorted(present))
 
-    note = ('overlap=1. Not comparable to per-epoch numbers '
-            '(seq_overlap_rate=%s).' % d_opts['seq_overlap_rate'])
+    protocol = d_opts.get('sampling_protocol', 'own')
+    if protocol == 'own':
+        note = 'own protocol, final overlap=1. Per-epoch overlap=%s.' % d_opts['seq_overlap_rate']
+    elif protocol == 'scene_stgcn':
+        note = 'scene_stgcn sampling: train overlap=0.5, val/test overlap=0. Your features stay.'
+    else:
+        note = '%s sampling, overlap=%s on every split. Your features stay.' % (
+            protocol, d_opts['seq_overlap_rate'])
     print_summary_selected('SUMMARY (threshold=0.5)', note, metrics, order)
     if calibrated is not None:
         print_summary_selected(

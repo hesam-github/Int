@@ -793,10 +793,12 @@ class PIEIntent(object):
                 self._head_activation = "sigmoid"
             self._model_type = 'convlstm_encdec'
             seq_length = data_opts['max_size_observe']
-            train_d = self.get_train_val_data(data_train, data_type, seq_length, data_opts['seq_overlap_rate'],
+            train_overlap = float(data_opts['seq_overlap_rate'])
+            val_overlap = float(data_opts.get('val_overlap_rate', train_overlap))
+            test_overlap = float(data_opts.get('test_overlap_rate', train_overlap))
+            train_d = self.get_train_val_data(data_train, data_type, seq_length, train_overlap,
                                               fit_extra_norm=True)
-            val_d = self.get_train_val_data(data_val, data_type, seq_length, data_opts['seq_overlap_rate'])
-
+            val_d = self.get_train_val_data(data_val, data_type, seq_length, val_overlap)
             self._encoder_seq_length = train_d['decoder_input'].shape[1]
             self._decoder_seq_length = train_d['decoder_input'].shape[1]
             self._sequence_length = self._encoder_seq_length
@@ -808,35 +810,46 @@ class PIEIntent(object):
 
             test_d = None
             if data_test is not None:
-                test_d = self.get_train_val_data(data_test, data_type, seq_length,
-                                                 data_opts['seq_overlap_rate'])
+                test_d = self.get_train_val_data(data_test, data_type, seq_length, test_overlap)
                 test_d['output'] = test_d['output'][:, 0]
 
             n_test = 0 if test_d is None else len(test_d['output'])
             print(f"[windows] train={len(train_d['output'])} val={len(val_d['output'])} "
-                  f"test={n_test} obs={seq_length} overlap={data_opts['seq_overlap_rate']}")
+                  f"test={n_test} obs={seq_length} "
+                  f"overlap train/val/test={train_overlap}/{val_overlap}/{test_overlap}")
             if "intention_3class" in data_opts["output_type"]:
-                print("[task] Diving Deeper PIE intention windows: train=8213 val=2299 test=6472")
-                print("[task] at obs=15 and overlap=0.3, before a second balancing step.")
-                print("[task] Do not compare these metrics with the action-prediction table.")
+                print("[task] Diving Deeper Table I totals: train=8213 val=2299 test=6472.")
+                print("[task] Those totals are intention, not the action-prediction table.")
             protocol = data_opts.get('sampling_protocol', 'own')
+
+            def _binary_counts(block):
+                y = np.asarray(block).reshape(len(block), -1)
+                if y.shape[-1] != 1:
+                    return None
+                y = y.ravel()
+                pos = int(np.sum(y > 0.5))
+                return int(y.shape[0]) - pos, pos
+
+            def _three_counts(block):
+                y = np.asarray(block).reshape(len(block), -1)
+                if y.shape[-1] != 3:
+                    return None
+                ids = np.argmax(y, axis=1)
+                return (int(np.sum(ids == 0)), int(np.sum(ids == 1)), int(np.sum(ids == 2)))
+
             if protocol == 'clipcross' and test_d is not None:
-                y = np.asarray(test_d['output']).reshape(len(test_d['output']), -1)
-                ytr = np.asarray(train_d['output']).reshape(len(train_d['output']), -1)
-                if y.shape[-1] != 1 or ytr.shape[-1] != 1:
+                got_te = _binary_counts(test_d['output'])
+                got_tr = _binary_counts(train_d['output'])
+                if got_te is None or got_tr is None:
                     print('[protocol] output is not one binary score. Table 1 count check skipped.')
                 else:
-                    y = y.ravel()
-                    ytr = ytr.ravel()
-                    n = int(y.shape[0])
-                    pos = int(np.sum(y > 0.5))
-                    neg = n - pos
-                    ntr = int(ytr.shape[0])
-                    postr = int(np.sum(ytr > 0.5))
+                    neg, pos = got_te
+                    n = neg + pos
+                    ntr0, postr = got_tr
                     print('[protocol] this test: non-cross=%d cross=%d n=%d pos_rate=%.4f' % (
                         neg, pos, n, float(pos) / float(n) if n else float('nan')))
                     print('[protocol] ClipCross published test: non-cross=807 cross=1975 n=2782 pos_rate=0.7103')
-                    print('[protocol] this train: non-cross=%d cross=%d n=%d' % (ntr - postr, postr, ntr))
+                    print('[protocol] this train: non-cross=%d cross=%d n=%d' % (ntr0, postr, ntr0 + postr))
                     print('[protocol] ClipCross published train: non-cross=1020 cross=1674 n=2694')
                     print('[protocol] train is not expected to be 2694: set05 and set06 stay in val.')
                     if n == 2782 and neg == 807 and pos == 1975:
@@ -844,9 +857,36 @@ class PIEIntent(object):
                     else:
                         print('[protocol] NOT reproduced. Do not enter this run in Table 1.')
             if protocol == 'diving_deeper':
-                print('[protocol] Diving Deeper targets: train=8213 val=2299 test=6472.')
-                print('[protocol] Cite Table II only if this run is 3-class and test n is 6472.')
-
+                targets = {
+                    'train': (1922, 1009, 5282),
+                    'val': (449, 312, 1538),
+                    'test': (756, 835, 4881),
+                }
+                blocks = {'train': train_d['output'], 'val': val_d['output']}
+                if test_d is not None:
+                    blocks['test'] = test_d['output']
+                matched = True
+                for split_name, block in blocks.items():
+                    got = _three_counts(block)
+                    want = targets[split_name]
+                    if got is None:
+                        matched = False
+                        print('[protocol] %s is not a 3-class one-hot. Table I check skipped.' % split_name)
+                        continue
+                    print('[protocol] %s NCI/UI/CI this=%s paper=%s n=%d paper_n=%d' % (
+                        split_name, got, want, sum(got), sum(want)))
+                    if got != want:
+                        matched = False
+                if matched and test_d is not None:
+                    print('[protocol] Table I counts match. The model is still not SF-GRU, PCPA, BiPed or PedFormer.')
+                else:
+                    print('[protocol] NOT Table I. Do not cite Diving Deeper Table II for this run.')
+            if protocol == 'scene_stgcn' and test_d is not None:
+                got_te = _binary_counts(test_d['output'])
+                print('[protocol] Scene-STGCN has no published window count in the public repo.')
+                print('[protocol] this test n=%d at overlap 0. A metric is comparable only as binary intention.' % (
+                    0 if got_te is None else got_te[0] + got_te[1]))
+                print('[protocol] annotated crosswalk and traffic-light boxes are still their input, not this count.')
             test_dataset = None
             if getattr(self, 'use_visual', True):
                 self._ensure_context_model()

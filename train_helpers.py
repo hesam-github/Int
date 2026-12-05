@@ -1705,6 +1705,14 @@ def evaluate_split_full_metrics(model, data_split, data_opts, saved_files_path,
     if protocol == 'own':
         overlap_override = None
         overlap_note = 'overlap=1 (own protocol)'
+    elif protocol == 'scene_stgcn':
+        if split_name == 'train':
+            overlap_override = float(data_opts.get('seq_overlap_rate', 0.5))
+        elif split_name == 'val':
+            overlap_override = float(data_opts.get('val_overlap_rate', 0.0))
+        else:
+            overlap_override = float(data_opts.get('test_overlap_rate', 0.0))
+        overlap_note = 'overlap=%s (scene_stgcn %s)' % (overlap_override, split_name)
     else:
         overlap_override = float(data_opts['seq_overlap_rate'])
         overlap_note = 'overlap=%s (protocol=%s)' % (overlap_override, protocol)
@@ -1758,14 +1766,24 @@ def evaluate_split_multiclass(model, data_split, data_opts, saved_files_path,
               f"ap={metrics[f'ap_{name}']:.4f}")
     print(f"  confusion_matrix={metrics['confusion_matrix']}")
     n = int(metrics['n_test_samples'])
-    expected = {'train': 8213, 'val': 2299, 'test': 6472}
-    target = expected.get(split_name)
-    if overlap == 0.3 and target is not None and n != target:
-        print(f"[protocol] {split_name} has {n} windows, Diving Deeper has {target}. Not Table II.")
-    elif overlap == 0.3 and split_name == 'test' and n == 6472:
-        print('[protocol] test window count matches Table II. Inputs still differ from those four models.')
+    protocol = data_opts.get('sampling_protocol', 'own')
+    class_target = {
+        'train': (1922, 1009, 5282),
+        'val': (449, 312, 1538),
+        'test': (756, 835, 4881),
+    }
+    if protocol == 'diving_deeper' and split_name in class_target:
+        got = (int(metrics.get('support_nci', -1)),
+               int(metrics.get('support_ui', -1)),
+               int(metrics.get('support_ci', -1)))
+        want = class_target[split_name]
+        print('[protocol] %s NCI/UI/CI this=%s Table I=%s total=%d' % (split_name, got, want, n))
+        if got == want and n == sum(want):
+            print('[protocol] %s matches Table I. The network is still not one of their four models.' % split_name)
+        else:
+            print('[protocol] %s does not match Table I. Do not cite Table II.' % split_name)
     else:
-        print(f'[protocol] overlap={overlap} is not the Table II sampling.')
+        print('[protocol] %s n=%d overlap=%s. Not claimed as Table II.' % (split_name, n, overlap))
     return metrics
 
 def recompute_split_metrics_at_threshold(saved_files_path, paths, split_name, threshold):
