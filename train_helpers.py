@@ -1697,23 +1697,23 @@ def evaluate_split_full_metrics(model, data_split, data_opts, saved_files_path,
                                  paths, split_name, threshold=0.5):
     """
     Reloads the BEST checkpoint and runs model.test_chunk() once over the
-    given split. Default overlap is 1, which is not the training overlap.
-    Neither overlap is, by itself, the paper's protocol.
+    given split. Protocol 'own' keeps overlap=1. A named paper protocol
+    uses data_opts['seq_overlap_rate'] for this evaluation too.
     Then computes the full metrics dict at `threshold`.
-
-    NOTE: overlap=1 here is independent of data_opts['seq_overlap_rate']
-    used during training -- window count/composition differ from the
-    per-epoch tables printed during training, so numbers will differ even
-    for the identical checkpoint weights. See PHASE_FULL_EVAL explanation.
     """
+    protocol = data_opts.get('sampling_protocol', 'own')
+    if protocol == 'own':
+        overlap_override = None
+        overlap_note = 'overlap=1 (own protocol)'
+    else:
+        overlap_override = float(data_opts['seq_overlap_rate'])
+        overlap_note = 'overlap=%s (protocol=%s)' % (overlap_override, protocol)
     acc, f1 = model.test_chunk(
         data_split, data_opts, saved_files_path, visualize=False,
         results_suffix=f'_{split_name}', vis_num_correct=30, vis_num_incorrect=30,
+        overlap_override=overlap_override,
     )
-    print(f"[note] '{split_name}' below uses overlap=1, not "
-          f"seq_overlap_rate={data_opts['seq_overlap_rate']} used during "
-          f"training. Neither overlap is, by itself, the paper's protocol. "
-          f"Expect different sample counts than the per-epoch table above.")
+    print("[note] '%s' uses %s." % (split_name, overlap_note))
     print(f"[{split_name}] metrics at threshold=0.5 -- accuracy: {acc:.4f}  F1: {f1:.4f}")
 
     y_prob, y_true = load_ped_intents_pkl(saved_files_path, split_name)

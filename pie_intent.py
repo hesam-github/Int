@@ -819,6 +819,33 @@ class PIEIntent(object):
                 print("[task] Diving Deeper PIE intention windows: train=8213 val=2299 test=6472")
                 print("[task] at obs=15 and overlap=0.3, before a second balancing step.")
                 print("[task] Do not compare these metrics with the action-prediction table.")
+            protocol = data_opts.get('sampling_protocol', 'own')
+            if protocol == 'clipcross' and test_d is not None:
+                y = np.asarray(test_d['output']).reshape(len(test_d['output']), -1)
+                ytr = np.asarray(train_d['output']).reshape(len(train_d['output']), -1)
+                if y.shape[-1] != 1 or ytr.shape[-1] != 1:
+                    print('[protocol] output is not one binary score. Table 1 count check skipped.')
+                else:
+                    y = y.ravel()
+                    ytr = ytr.ravel()
+                    n = int(y.shape[0])
+                    pos = int(np.sum(y > 0.5))
+                    neg = n - pos
+                    ntr = int(ytr.shape[0])
+                    postr = int(np.sum(ytr > 0.5))
+                    print('[protocol] this test: non-cross=%d cross=%d n=%d pos_rate=%.4f' % (
+                        neg, pos, n, float(pos) / float(n) if n else float('nan')))
+                    print('[protocol] ClipCross published test: non-cross=807 cross=1975 n=2782 pos_rate=0.7103')
+                    print('[protocol] this train: non-cross=%d cross=%d n=%d' % (ntr - postr, postr, ntr))
+                    print('[protocol] ClipCross published train: non-cross=1020 cross=1674 n=2694')
+                    print('[protocol] train is not expected to be 2694: set05 and set06 stay in val.')
+                    if n == 2782 and neg == 807 and pos == 1975:
+                        print('[protocol] test window count matches. The network is still not CLIP.')
+                    else:
+                        print('[protocol] NOT reproduced. Do not enter this run in Table 1.')
+            if protocol == 'diving_deeper':
+                print('[protocol] Diving Deeper targets: train=8213 val=2299 test=6472.')
+                print('[protocol] Cite Table II only if this run is 3-class and test n is 6472.')
 
             test_dataset = None
             if getattr(self, 'use_visual', True):

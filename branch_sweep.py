@@ -202,6 +202,8 @@ def decide(text, arm):
         raise RuntimeError('[feeder] flow menu appeared. Offline must be 0,1, not flow.')
     if '[monitor_metric]' in p:
         return '1'
+    if '[sampling_protocol]' in p:
+        return '0'
     if '--- label task ---' in p or 'Select [0/1] (default 0)' in p:
         return '0'
     if '[loss_function]' in p:
@@ -587,7 +589,7 @@ def driver(ids):
     print('[sweep] training finished. Scoring TEST for every finished arm.')
     print('[sweep] selection stays on val. Do not pick the paper model from the test column.')
     test_all()
-    
+
 DECODER_MENU_STAR = """
 [grouping] ON (scene_star). A pack is ONE row and ONE LSTM branch.
 [decoder_features] decoder input = bbox (always) + optional extras:

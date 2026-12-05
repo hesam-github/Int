@@ -270,20 +270,14 @@ def pick_run_options(hp):
         if opts['loss_name'] == 'c3_weighted_focal':
             print(f"[config] c3_gamma={opts['c3_gamma']}  c3_focal_weight={opts['c3_focal_weight']}  c3_ui_push={opts['c3_ui_push']}")
         print('[warning] val_auc for this task is macro one-vs-rest, not binary ROC-AUC.')
-        print('[protocol] Diving Deeper samples PIE intention with obs=15 and overlap=0.3.')
-        print('           Their test set is 6472 windows. Your DATA_OPTS overlap is not that protocol.')
-        print('           This does not copy their model, inputs, or balancing.')
-        raw = input('[protocol] use obs=15 and overlap=0.3 for this run? [y/N]: ').strip().lower()
-        opts['paper_protocol'] = raw in ('y', 'yes')
-        if opts['paper_protocol']:
-            print('[protocol] paper windowing ON. Turn balancing off if you want their raw class prior.')
-        else:
-            print('[protocol] paper windowing OFF. Do not put this run next to Table II.')
     else:
-        opts['paper_protocol'] = False
         opts['loss_name'], opts['loss_fn'] = interactive_pick_loss_choice(
             balance_mode=opts['balance_mode'])
         print(f"[config] LOSS_FUNCTION (family) = {opts['loss_name']}")
+
+    opts['sampling_protocol'] = interactive_pick_sampling_protocol(opts['task'])
+    opts['paper_protocol'] = opts['sampling_protocol'] != 'own'
+    print('[config] SAMPLING_PROTOCOL = %s' % opts['sampling_protocol'])
 
     if opts['balance_mode'] == 'undersample_base_article':
         clip_type, clip_amount = 'clipvalue', hp['clipvalue']
@@ -394,6 +388,75 @@ def attach_with_cache(family, splits, path, attach_fn):
     os.replace(tmp, path)
     print(f"[offline] {family}: saved cache ({os.path.basename(path)})")
 
+def interactive_pick_sampling_protocol(task):
+    """Chooses the windowing that actually reaches get_tracks and final eval.
+
+    The positive rate is not an input. It is counted after the windows exist.
+    """
+    print('\n--- sampling protocol ---')
+    print('  [0] own  -- DATA_OPTS unchanged. Binary final eval stays overlap=1.')
+    print('      Not ClipCross Table 1. Not Diving Deeper Table II.')
+    print('  [1] clipcross -- PIE intention, 2.0s window, 0.6s overlap.')
+    print('      obs=60, seq_overlap_rate=0.3, stride=42, min_track_size=60.')
+    print('      Published test: 807 non-cross + 1975 cross = 2782.')
+    print('      Table 1 competitors were retested on this set, not on their')
+    print('      original crossing-prediction windows. Final eval uses 0.3, not 1.')
+    print('      Does not copy CLIP. obs=60 rebuilds the VGG cache.')
+    print('  [2] diving_deeper -- obs=15, overlap=0.3, stride=10.')
+    print('      Published windows: train 8213, val 2299, test 6472.')
+    print('      That table is 3-class. Final eval uses 0.3, not 1.')
+    if task == '3class':
+        print('  This run is 3-class. Choice [1] is not Table 1.')
+    else:
+        print('  This run is binary. Choice [2] is not Table II.')
+    raw = input('[sampling_protocol] 0/1/2 [default 0]: ').strip()
+    if raw == '1':
+        name = 'clipcross'
+    elif raw == '2':
+        name = 'diving_deeper'
+    elif raw in ('', '0'):
+        name = 'own'
+    else:
+        print('  ! unknown answer, using own.')
+        name = 'own'
+    print('[config] SAMPLING_PROTOCOL = %s' % name)
+    return name
+
+
+def apply_sampling_protocol(data_opts, opts):
+    """Writes the protocol into the dict get_tracks and test_chunk read."""
+    name = opts.get('sampling_protocol', 'own')
+    data_opts['sampling_protocol'] = name
+    if name == 'own':
+        print('[protocol] own. DATA_OPTS kept. Binary final eval stays overlap=1.')
+        return
+    if name == 'clipcross':
+        data_opts['max_size_observe'] = 60
+        data_opts['min_track_size'] = 60
+        data_opts['seq_overlap_rate'] = 0.3
+        print('[protocol] ClipCross window: obs=60 (2.0s), overlap rate=0.3 (0.6s), stride=42.')
+        print('[protocol] published train 1020+1674=2694; test 807+1975=2782; pos rate 0.710.')
+        print('[protocol] positive rate is not forced. Default split keeps set05/set06 as val.')
+        print('[protocol] final eval uses overlap 0.3. This is not a CLIP model.')
+        print('[protocol] obs=60 is 4x the VGG sequence. If the GPU runs out of memory, lower batch_size.')
+        if opts.get('task') != 'binary':
+            print('[protocol] Table 1 is binary. Do not cite it for this run.')
+        if opts.get('balance_mode') != 'none':
+            print('[protocol] balancing is on, so the published class prior will not appear.')
+        return
+    if name == 'diving_deeper':
+        data_opts['max_size_observe'] = 15
+        data_opts['min_track_size'] = 15
+        data_opts['seq_overlap_rate'] = 0.3
+        print('[protocol] Diving Deeper window: obs=15, overlap=0.3, stride=10.')
+        print('[protocol] published counts: train 8213, val 2299, test 6472.')
+        print('[protocol] final eval uses overlap 0.3.')
+        if opts.get('task') != '3class':
+            print('[protocol] Table II is 3-class. Do not cite it for this binary run.')
+        return
+    raise ValueError('unknown sampling_protocol: %s' % name)
+
+
 def prepare_data(opts, data_opts, pie_path):
     """Sequences, optional offline features, balancing, velocity, and the final loss object."""
     from pie_data_Hesam import PIE, print_annotated_pedestrian_fields
@@ -402,12 +465,7 @@ def prepare_data(opts, data_opts, pie_path):
     data_opts = copy.deepcopy(data_opts)
     data_opts['data_split_type'] = opts['split_type']
     data_opts.update(opts['split_opts'])
-    if opts.get('paper_protocol'):
-        data_opts['max_size_observe'] = 15
-        data_opts['min_track_size'] = 15
-        data_opts['seq_overlap_rate'] = 0.3
-        print('[protocol] max_size_observe=15  min_track_size=15  seq_overlap_rate=0.3')
-        print('[protocol] stride = int((1-0.3)*15) = 10 frames. Compare window counts with 8213/2299/6472.')
+    apply_sampling_protocol(data_opts, opts)
     if opts.get('task') == '3class':
         data_opts['output_type'] = ['intention_3class']
         print('[task] output_type = intention_3class')
@@ -900,6 +958,7 @@ def start_run(opts, hp, data, ident, pie_path):
         ('features and settings (not in the folder name)', [
             ('decoder_features', ident['decoder_features']),
             ('task', opts.get('task')),
+            ('sampling_protocol', opts.get('sampling_protocol')),
             ('paper_protocol', opts.get('paper_protocol')),
             ('output_type', data['data_opts'].get('output_type')),
             ('seq_overlap_rate', data['data_opts'].get('seq_overlap_rate')),
