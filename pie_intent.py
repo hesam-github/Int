@@ -853,9 +853,9 @@ class PIEIntent(object):
                     print('[protocol] ClipCross published train: non-cross=1020 cross=1674 n=2694')
                     print('[protocol] train is not expected to be 2694: set05 and set06 stay in val.')
                     if n == 2782 and neg == 807 and pos == 1975:
-                        print('[protocol] test window count matches. The network is still not CLIP.')
+                        print('[protocol] test sampling matches ClipCross. Compare your metrics. Your features stay.')
                     else:
-                        print('[protocol] NOT reproduced. Do not enter this run in Table 1.')
+                        print('[protocol] test window count is not 2782 yet, so this run is not on their row.')
             if protocol == 'diving_deeper':
                 targets = {
                     'train': (1922, 1009, 5282),
@@ -878,15 +878,14 @@ class PIEIntent(object):
                     if got != want:
                         matched = False
                 if matched and test_d is not None:
-                    print('[protocol] Table I counts match. The model is still not SF-GRU, PCPA, BiPed or PedFormer.')
+                    print('[protocol] Table I counts match. Compare your 3-class metrics. Your features stay.')
                 else:
-                    print('[protocol] NOT Table I. Do not cite Diving Deeper Table II for this run.')
+                    print('[protocol] class counts are not Table I yet, so this run is not on their row.')
             if protocol == 'scene_stgcn' and test_d is not None:
                 got_te = _binary_counts(test_d['output'])
-                print('[protocol] Scene-STGCN has no published window count in the public repo.')
-                print('[protocol] this test n=%d at overlap 0. A metric is comparable only as binary intention.' % (
-                    0 if got_te is None else got_te[0] + got_te[1]))
-                print('[protocol] annotated crosswalk and traffic-light boxes are still their input, not this count.')
+                n = 0 if got_te is None else got_te[0] + got_te[1]
+                print('[protocol] Scene-STGCN sampling is active. test n=%d at overlap 0.' % n)
+                print('[protocol] Compare your binary metrics. Your features stay.')
             test_dataset = None
             if getattr(self, 'use_visual', True):
                 self._ensure_context_model()

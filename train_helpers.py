@@ -1779,11 +1779,11 @@ def evaluate_split_multiclass(model, data_split, data_opts, saved_files_path,
         want = class_target[split_name]
         print('[protocol] %s NCI/UI/CI this=%s Table I=%s total=%d' % (split_name, got, want, n))
         if got == want and n == sum(want):
-            print('[protocol] %s matches Table I. The network is still not one of their four models.' % split_name)
+            print('[protocol] %s matches Table I. Compare your metrics. Your features stay.' % split_name)
         else:
-            print('[protocol] %s does not match Table I. Do not cite Table II.' % split_name)
+            print('[protocol] %s n=%d is not Table I yet, so this run is not on their row.' % (split_name, n))
     else:
-        print('[protocol] %s n=%d overlap=%s. Not claimed as Table II.' % (split_name, n, overlap))
+        print('[protocol] %s n=%d overlap=%s.' % (split_name, n, overlap))
     return metrics
 
 def recompute_split_metrics_at_threshold(saved_files_path, paths, split_name, threshold):

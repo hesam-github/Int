@@ -1121,9 +1121,13 @@ def train_and_report(model, opts, hp, data, paths):
         if protocol == 'own':
             print(f"[note] per-epoch overlap={d_opts['seq_overlap_rate']}. "
                   f"Final eval of this own protocol uses overlap=1.")
+        elif protocol == 'scene_stgcn':
+            print('[note] scene_stgcn: per-epoch val uses overlap 0. '
+                  'Final val/test also use overlap 0. Your features stay.')
         else:
-            print(f"[note] protocol={protocol}. Final eval uses the same sampling "
-                  f"as training. Compare that table with the paper. Your features stay.")
+            print(f"[note] protocol={protocol}. Final eval uses overlap="
+                  f"{d_opts['seq_overlap_rate']}, same as training. "
+                  f"Compare that table with the paper. Your features stay.")
         print_full_history_table(history)
         if is_full():
             print_best_epoch_summary(
