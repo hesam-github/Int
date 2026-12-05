@@ -1,3 +1,267 @@
 [sweep] protocol=clipcross arm=bbox star=False feats=[]
 [sweep] ClipCross: cut 60-frame sequences, overlap 0.3 (stride 42). The network reads the last 15 frames. batch=64
 [sweep] es_patience=10 es_min_delta=0.0001 plateau_patience=3 pos_weight=0.6
+
+[offline_features] use the features you processed offline?
+  [n] none  -- no disk reads at all (fastest; bbox / velocity / annotation features only)
+  [a] all
+  [0] pose: YOLO keypoints (extra/pose)
+  [1] scene: SegFormer label maps -> 24-d scene vector (extra/scene)
+  [2] flow: optical flow summaries (extra/flow)
+  Enter comma-separated indices (e.g. 0,2), 'a' or 'n'. [default: all]
+[feeder] '0,1'  <= [offline_features]:
+[config] OFFLINE_FEATURES = ['pose', 'scene']
+
+[use_visual] does the model need image context?
+  [n] no  -- no extractor. Decoder only (bbox, velocity, annotations, offline pose/scene/flow).
+  [y] yes -- a frozen extractor feeds the ConvLSTM. The next question picks which one.  <-- default
+[feeder] 'y'  <= [use_visual] y/n [default: y]:
+[config] USE_VISUAL = True
+
+[backbone] frozen extractor:
+  [0] vgg16: cached map (7, 7, 512). Same cache as previous runs.  <-- default
+  [1] resnet50: cached map (7, 7, 2048), then a trainable 1x1 to 512. New cache.
+  [2] vit_b16: ViT-B/16 tokens pooled to (7, 7, 768), then a trainable 1x1 to 512. Needs torch and torchvision.
+[feeder] '0'  <= [backbone] 0/1/2 [default 0]:
+[config] BACKBONE = vgg16
+
+--- Architecture ---
+  1. pie_convlstm * — PIE paper: ConvLSTM on VGG + single LSTM on bbox/decoder
+  2. bbox_only — BBox-only baseline (zero visual features, LSTM on bbox)
+  3. pcpa — PCPA-style: visual branch + bbox LSTM + shared extras + attention
+  4. branchattn — Branch attention. Sub-menu: static_pool, temporal_concat, core_plus_extras, or gated_add. No temporal-encoder questions.
+  5. branchattn_temporal — Same four fusion choices as branchattn, including gated_add. static_pool: temporal attention on every span including bbox. core_plus_extras and gated_add: temporal attention only on extra spans, not on the core. temporal_concat: no temporal attention.
+  6. encoder_extras — Extras tiled into ConvLSTM channels (feature_target=encoder)
+  7. both — Extras in both ConvLSTM channels and decoder LSTM
+  8. temporal_encoders — PIE decoder + selectable temporal visual encoder (ConvLSTM2D / Transformer / S4 / S4D / Mamba)
+  9. decoder_only — use_visual=False. One LSTM on the decoder matrix. No ConvLSTM, no visual_norm, no capacity.
+[feeder] '5'  <= Select [1-9] (default pie_convlstm):
+[config] ARCHITECTURE = branchattn_temporal
+
+--- Branch fusion ---
+ 1. static_pool       Dense(visual) + one LSTM per column + softmax
+ 2. temporal_concat   one LSTM, no branches
+ 3. core_plus_extras  core LSTM + one LSTM per extra + softmax
+ 4. gated_add         core always kept; one residual encoder per extra;
+                      gate sees core and that feature; independent sigmoid
+[feeder] '4'  <= Select [1-4] (default 1):
+[config] BRANCH_MODE = gated_add
+
+--- gated_add grouping ---
+  0. separate     old: one LSTM per feature  <-- default
+  1. flow         concat flow_* summaries into ONE LSTM
+  2. pose         concat pose* into ONE LSTM
+  3. scene        concat cw/tl/pd/vh/st/sg into ONE LSTM
+  Several groups are allowed: 1,2 or 1,2,3.
+  Each number is its own LSTM. 1,2 does not glue flow onto pose.
+[feeder] '0'  <= [grouping] 0 or a list such as 1,2 [default: 0]:
+[scene_star] one gated message from each selected scene node into bbox.
+             Not Scene-STGCN. Default is no.
+             If yes, those scene nodes are NOT also given their own LSTM.
+             They must be selected later in the decoder menu (cw_node, tl_node, ...).
+[feeder] 'n'  <= [scene_star] y/n [default: n]:
+[config] BRANCH_GROUP = separate
+[config] SCENE_STAR   = False
+
+--- branchattn_temporal: temporal block of the VISUAL encoder ---
+    Default: the original ConvLSTM2D of this graph (padding valid).
+    This answer is stored and used. It is not asked for architecture 4.
+[feeder] 'n'  <= [branch] replace the visual temporal block? [y/N]:
+
+--- branchattn_temporal: temporal block of each EXTRA branch ---
+    The core LSTM stays an LSTM. Each residual uses the kind you pick.
+[feeder] 'n'  <= [branch] replace the per-branch LSTM? [y/N]:
+[config] BRANCH_VISUAL_ENCODER = convlstm2d {}
+[config] BRANCH_TEMPORAL_KIND  = lstm {}
+
+[bbox_mode] decoder bbox columns:
+  [0] normal: bbox used as selected  <-- default
+  [1] zero: bbox columns = 0 (visual-only diagnostic; bbox_branch is zeroed too)
+      note: the VGG crop is still cut around the person, so it still encodes position and size
+[feeder] '0'  <= [bbox_mode] 0/1 [default: 0]:
+[config] ZERO_DECODER_BBOX = False
+
+[visual_norm] standardize VGG16 conv5 maps per channel before the ConvLSTM?
+  [n] no  -- raw VGG16 activations, as cached  <-- default
+  [y] yes -- (x - mean_train) / std_train per channel; statistics from TRAIN only
+[feeder] 'n'  <= [visual_norm] y/n [default: n]:
+[config] VISUAL_NORM = False
+[feeder] 'n'  <= [visual_percentile] use positive-percentile scaling (q=99, no center/clip)? [y/N]:
+[config] USE_PERCENTILE = False
+
+[capacity] presets for the visual branch (every choice except the baseline deviates from the paper):
+  [0] baseline (paper design)  <-- default
+  [1] A: 1x1 bottleneck after ConvLSTM (64 -> 8)
+  [2] B: 1x1 input projection (512 -> 64)
+  [3] A+B
+  [4] A+B with decoder hidden units 64
+  [5] custom (asked step by step)
+[feeder] '0'  <= [capacity] select preset [0-5, default 0]:
+[feeder] 'n'  <= [capacity] add log1p to VGG features before the ConvLSTM (tail test)? [y/N]:
+[feeder] 'n'  <= [capacity] ConvLSTM return_sequences=True? (sequence of maps instead of last step only) [y/N]:
+
+[capacity] parameter budget (visual branch + decoder):
+  ConvLSTM2D 512 -> 64, kernel 2, valid                      590,080
+  decoder LSTM in=2308 (flat 2304 + bbox 4), units=128     1,247,744
+  decoder Dense 128 -> 1                                         129
+  ------------------------------------------------------------------
+  TOTAL                                                    1,837,953
+  share of baseline                                           100.0%
+[capacity] decoder LSTM input width = 2308
+[capacity] baseline selected: this is the paper design, no capacity change.
+[capacity] reminder: any reduction deviates from the paper. Report it as an ablation and compare with a parameter-matched bbox-only control.
+[config] CAPACITY = {'convlstm_filters': 64, 'log1p': False, 'encoder_reduce': 0, 'input_reduce': 0, 'hidden_units': 128, 'return_sequences': False}
+[capacity] this budget is the PIE graph (ConvLSTM + one decoder LSTM). Architecture 'branchattn_temporal' has a different decoder; use the model summary for its parameter count.
+
+[visual_pipeline] experiment A: VGG -> ConvLSTM  (raw)
+
+[log_mode] choose console verbosity for this run:
+  [0] clean  (phase explanations + meaningful metrics only (recommended))  <-- default
+  [1] full  (everything, including raw config dumps (original behavior))
+[feeder] 'n'  <= [log_mode] enter a number from the list above [default: 0 -> 'clean']:
+  ! please enter a number 0-1.
+[feeder] '0'  <= [log_mode] enter a number from the list above [default: 0 -> 'clean']:
+
+[balance_mode] existing balancing strategies:
+  [0] augmentation  (custom method -- geometric + photometric + temporal (shift/speed/occlusion) + micro-jitter)  <-- default
+  [1] undersample_base_article  (PIEPredict-style undersampling (not verified identical to the reference code))
+  [2] none  (no balancing -- raw imbalanced train/val (use with weighted_bce/focal_loss))
+[feeder] '2'  <= [balance_mode] enter a number from the list above [default: 0 -> 'augmentation']:
+[config] BALANCE_MODE = none
+[config] FLOW_REPRESENTATION = summary
+
+[monitor_metric] choose what EarlyStopping/Checkpoint/Plateau monitor:
+  [0] val_nll (min)  -- validation NLL, data term only (no L2)  <-- default
+  [1] val_auc (max)  -- validation ROC-AUC
+  [2] val_loss (min)  -- validation loss incl. L2 (not a generalization metric)
+[feeder] '1'  <= [monitor_metric] enter a number from the list above [default: 0 -> 'val_nll']:
+[config] MONITOR_METRIC = val_auc (mode=max)
+
+--- label task ---
+  [0] binary   intention_prob > 0.5                         <-- default
+  [1] 3-class  same human probability, three equal bins
+      0 if p<1/3 (no cross), 1 if p<2/3 (unsure), 2 otherwise (cross).
+      Bins are Diving Deeper: p<1/3 no-cross, p<2/3 unsure, else cross.
+      The next menu sets the window. Binary papers are not offered.
+      The binary loss menu is not asked.
+[feeder] '0'  <= Select [0/1] (default 0):
+[config] TASK = binary
+
+[loss_function] choose the training loss function:
+  [0] binary_crossentropy  (standard BCE loss)  <-- default
+  [1] focal_loss           (focal loss for class imbalance)
+  [2] weighted_bce         (pos_weight computed AUTOMATICALLY from the train split's real class counts, after balancing/augmentation is applied)
+  [3] composite            (CE + optional focal / smoothing / confidence / ranking)
+  [4] weighted_bce + focal  (weighted BCE + focal; pos_weight automatic or custom)
+[feeder] '4'  <= [loss_function] enter a number from the list above [default: 0]:
+[feeder] ''  <= [bce_plus_focal] gamma [default: 2.0]:
+[feeder] ''  <= [bce_plus_focal] focal_weight [default: 1.0]:
+  [bce_plus_focal] positive-class weight (pos_weight):
+    [0] automatic  (same as weighted_bce: neg/pos on final train split)  <-- default
+    [1] custom     (enter a number; use 1.0 for already-balanced data)
+[feeder] '1'  <= choice [0/1] [default: 0]:
+[feeder] '0.6'  <= custom pos_weight [default: 1.0]:
+[config] LOSS_FUNCTION (family) = wbce_focal_g2.0_w1.0_pw0.6
+
+--- sampling protocol (binary) ---
+  [0] own -- DATA_OPTS unchanged. Final eval stays overlap=1.
+  [1] clipcross -- PIE column, including the methods they retrained.
+      A 2s sequence (60 frames) with 0.6s overlap, stride 42.
+      The network reads the last 0.5s (15 frames), not all 60.
+      The supplement prints both 807+1975 and 414+1386. This run prints its own count.
+      Your features stay. Put your metrics beside that column only if the count matches.
+  [2] scene_stgcn -- obs=15, train overlap=0.5, val/test overlap=0.
+      Same hard-coded overlaps as their pie_intent_graph.py.
+      Your features stay. Put your binary metrics beside their table.
+  [3] pie2019 -- obs=15, overlap=0.5 on train, val and test.
+      The 2019 sampling. own keeps your final overlap=1 and is not this row.
+[feeder] '1'  <= [sampling_protocol] 0/1/2/3 [default 0]:
+[config] SAMPLING_PROTOCOL = clipcross
+[config] SAMPLING_PROTOCOL = clipcross
+
+[clip_mode] choose the gradient-clipping strategy:
+  [0] clipvalue  (element-wise clipping -- each gradient component clamped independently (can distort gradient direction, cheapest))  <-- default
+  [1] clipnorm  (per-variable norm clipping -- each weight tensor's OWN norm clamped separately (direction preserved per-tensor))
+  [2] global_clipnorm  (global norm clipping -- ONE norm across ALL trainable variables, same as torch.nn.utils.clip_grad_norm_ (direction of the full gradient preserved))
+  [3] none  (no gradient clipping)
+[feeder] '3'  <= [clip_mode] enter a number from the list above [default: 0 -> 'clipvalue']:
+[clip_mode] gradient clipping disabled.
+
+[weight_decay] RMSprop weight_decay in TF 2.10.1 / Keras 2.10.0:
+  NOT SUPPORTED. Keras 2.10.0's RMSprop has no 'weight_decay' argument -- any non-zero value crashes at optimizer construction.
+  L2 regularization in this project comes from REGULARIZER_VAL (kernel/recurrent/bias regularizers), which is unaffected by this.
+[feeder] '3'  <= [weight_decay] enter a value [default: 0.0] (non-zero will be rejected in this environment):
+[weight_decay] REJECTED: 3.0 is non-zero and would crash RMSprop in Keras 2.10.0 (no weight_decay support). Forcing 0.0.
+[weight_decay] weight_decay = 0.0
+[config] WEIGHT_DECAY = 0.0
+
+[lstm_recurrent_activation]
+  1) sigmoid       (current code default)
+  2) hard_sigmoid  (official model.h5)
+[feeder] ''  <= Choose [1/2] (Enter = sigmoid):
+
+[normalize_bbox] decoder bbox representation:
+  [0] raw pixels (x1, y1, x2, y2). Same as earlier runs; large values saturate the gates
+  [1] centre-x/W, ground-y/H, log(h/H)/5, log(w/W)/5. Keeps size and ground-position cues
+  (default: [1])
+[feeder] '0'  <= [normalize_bbox] 0/1 [default: 1]:
+[config] normalize_decoder_bbox = False
+[feeder] 'y'  <= [plateau] use ReduceLROnPlateau? [Y/n]:
+[config] LSTM_REC_ACT=sigmoid NORM_BBOX=False USE_PLATEAU=True
+
+[eval_every] how often to compute full train/test metrics during training:
+  [0] every epoch
+  [1] every 5 epochs  <-- default
+  [2] every 10 epochs
+  [3] custom N
+  [4] never (train/test full metrics off; val still every epoch)
+[feeder] '4'  <= [eval_every] enter a number from the list above [default: 1]:
+[config] EVAL_EVERY = never
+
+[final_eval] after training, run the best checkpoint on:
+  [0] test only  <-- default. No train pass, no val pass, no F1 sweep.
+  [1] val and test. Threshold is chosen on val, then applied to both.
+  [2] train, val and test. The old three tables.
+  [3] val only. For choosing a model. Do not report it as the test result.
+[feeder] '3'  <= [final_eval] 0, 1, 2 or 3 [default: 0]:
+[config] FINAL_SPLITS = ['val']
+[final_eval] val only. Use it to choose a model. Do not report this number as the paper test result.
+
+[pose_scale] bbox stays raw pixels either way.
+  A raw feature with a larger range moves the weights more than a 0..1 feature.
+  [0] bbox_relative: x,y inside the current bbox (about 0..1). Raw bbox then dominates the LSTM.  <-- default
+  [1] absolute: x,y in image pixels, same units as raw bbox. Standing location is inside these numbers.
+[feeder] '1'  <= [pose_scale] 0/1 [default: 0]:
+
+[pose_min_height] pose of small pedestrians:
+  Reason: below about 40 px the person is a few dozen pixels tall. YOLO then either finds
+  nobody (all-zero vector) or guesses a default upright skeleton, sometimes with high
+  confidence. Both cases carry almost no body-motion information, and the frame is
+  strongly tied to distance from the camera, which bbox already encodes.
+  [0] keep pose for ALL frames (current behaviour, comparable with earlier runs)  <-- default
+  [1] zero pose when bbox height < 40 px
+  [2] custom threshold
+[feeder] '1'  <= [pose_min_height] 0/1/2 [default: 0]:
+[config] POSE_SCALE = absolute  POSE_MIN_HEIGHT = 40
+[feeder] 'n'  <= [tte] attach time-to-event? (annotation-derived future information: ablation only) [y/N]:
+[config] USE_TTE = False
+[config] preset=none: lr=1e-05 clip_type=none clip_amount=None batch_size=64 normalize_decoder_bbox=False
+[config] CLIP_TYPE = none  CLIP_AMOUNT = None
+[config] BATCH_SIZE = 64  (hp requested 64)
+
+[data_split_type] existing split strategies (verified against pie_data.py):
+  [0] default  (fixed video-SET split: train=[set01,02,04] val=[set05,06] test=[set03] -- matches aras62/PIEPredict/train_test.py CODE (not the paper's stated random 50/40/10 text))  <-- default
+  [1] random  (random PEDESTRIAN-id split, ratios you choose -- matches the paper TEXT's described 50/40/10 protocol)
+  [2] kfold  (k-fold pedestrian-id split -- PIE only gives train/test per fold, val must be carved out of train manually (handled automatically below))
+[feeder] '0'  <= [data_split_type] enter a number from the list above [default: 0 -> 'default']:
+[config] data_split_type = default
+
+[seed] independent seeds:
+  train  : weight init, dropout masks
+  shuffle: epoch order of training windows (Enter = same as train seed)
+  data   : undersampling / augmentation draws
+           balance_mode=none has no random draw: data seed has no effect
+[feeder] '1'  <= [seed] train seed (non-negative int) [default: 1]:
+[feeder] ''  <= [seed] shuffle seed (non-negative int) [default: 1]:
+[feeder] '42'  <= [seed] data seed (non-negative int) [default: 42]:
+  split  : not used (default split is fixed by video sets)
