@@ -584,10 +584,10 @@ def driver(ids):
             print(line, end='')
         print('[sweep] %d/%d end %s rc=%s' % (n, len(ids), spec_id, proc.wait()), flush=True)
     rank()
-    print('[sweep] test was not scored. After the arms you care about have done.json:')
-    print('         python branch_sweep.py --test-winner')
-
-
+    print('[sweep] training finished. Scoring TEST for every finished arm.')
+    print('[sweep] selection stays on val. Do not pick the paper model from the test column.')
+    test_all()
+    
 DECODER_MENU_STAR = """
 [grouping] ON (scene_star). A pack is ONE row and ONE LSTM branch.
 [decoder_features] decoder input = bbox (always) + optional extras:

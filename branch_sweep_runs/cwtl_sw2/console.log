@@ -1,0 +1,1221 @@
+[sweep] arm=cwtl_sw2 star=False feats=['cw_node', 'tl_node', 'sidewalk_rel']
+[sweep] es_patience=10 es_min_delta=0.0001 plateau_patience=3 pos_weight=0.6
+
+[offline_features] use the features you processed offline?
+  [n] none  -- no disk reads at all (fastest; bbox / velocity / annotation features only)
+  [a] all
+  [0] pose: YOLO keypoints (extra/pose)
+  [1] scene: SegFormer label maps -> 24-d scene vector (extra/scene)
+  [2] flow: optical flow summaries (extra/flow)
+  Enter comma-separated indices (e.g. 0,2), 'a' or 'n'. [default: all]
+[feeder] '0,1'  <= [offline_features]:
+[config] OFFLINE_FEATURES = ['pose', 'scene']
+
+[use_visual] does the model need image context?
+  [n] no  -- no extractor. Decoder only (bbox, velocity, annotations, offline pose/scene/flow).
+  [y] yes -- a frozen extractor feeds the ConvLSTM. The next question picks which one.  <-- default
+[feeder] 'y'  <= [use_visual] y/n [default: y]:
+[config] USE_VISUAL = True
+
+[backbone] frozen extractor:
+  [0] vgg16: cached map (7, 7, 512). Same cache as previous runs.  <-- default
+  [1] resnet50: cached map (7, 7, 2048), then a trainable 1x1 to 512. New cache.
+  [2] vit_b16: ViT-B/16 tokens pooled to (7, 7, 768), then a trainable 1x1 to 512. Needs torch and torchvision.
+[feeder] '0'  <= [backbone] 0/1/2 [default 0]:
+[config] BACKBONE = vgg16
+
+--- Architecture ---
+  1. pie_convlstm * — PIE paper: ConvLSTM on VGG + single LSTM on bbox/decoder
+  2. bbox_only — BBox-only baseline (zero visual features, LSTM on bbox)
+  3. pcpa — PCPA-style: visual branch + bbox LSTM + shared extras + attention
+  4. branchattn — Branch attention. Sub-menu: static_pool, temporal_concat, core_plus_extras, or gated_add. No temporal-encoder questions.
+  5. branchattn_temporal — Same four fusion choices as branchattn, including gated_add. static_pool: temporal attention on every span including bbox. core_plus_extras and gated_add: temporal attention only on extra spans, not on the core. temporal_concat: no temporal attention.
+  6. encoder_extras — Extras tiled into ConvLSTM channels (feature_target=encoder)
+  7. both — Extras in both ConvLSTM channels and decoder LSTM
+  8. temporal_encoders — PIE decoder + selectable temporal visual encoder (ConvLSTM2D / Transformer / S4 / S4D / Mamba)
+  9. decoder_only — use_visual=False. One LSTM on the decoder matrix. No ConvLSTM, no visual_norm, no capacity.
+[feeder] '5'  <= Select [1-9] (default pie_convlstm):
+[config] ARCHITECTURE = branchattn_temporal
+
+--- Branch fusion ---
+ 1. static_pool       Dense(visual) + one LSTM per column + softmax
+ 2. temporal_concat   one LSTM, no branches
+ 3. core_plus_extras  core LSTM + one LSTM per extra + softmax
+ 4. gated_add         core always kept; one residual encoder per extra;
+                      gate sees core and that feature; independent sigmoid
+[feeder] '4'  <= Select [1-4] (default 1):
+[config] BRANCH_MODE = gated_add
+
+--- gated_add grouping ---
+  0. separate     old: one LSTM per feature  <-- default
+  1. flow         concat flow_* summaries into ONE LSTM
+  2. pose         concat pose* into ONE LSTM
+  3. scene        concat cw/tl/pd/vh/st/sg into ONE LSTM
+  Several groups are allowed: 1,2 or 1,2,3.
+  Each number is its own LSTM. 1,2 does not glue flow onto pose.
+[feeder] '0'  <= [grouping] 0 or a list such as 1,2 [default: 0]:
+[scene_star] one gated message from each selected scene node into bbox.
+             Not Scene-STGCN. Default is no.
+             If yes, those scene nodes are NOT also given their own LSTM.
+             They must be selected later in the decoder menu (cw_node, tl_node, ...).
+[feeder] 'n'  <= [scene_star] y/n [default: n]:
+[config] BRANCH_GROUP = separate
+[config] SCENE_STAR   = False
+
+--- branchattn_temporal: temporal block of the VISUAL encoder ---
+    Default: the original ConvLSTM2D of this graph (padding valid).
+    This answer is stored and used. It is not asked for architecture 4.
+[feeder] 'n'  <= [branch] replace the visual temporal block? [y/N]:
+
+--- branchattn_temporal: temporal block of each EXTRA branch ---
+    The core LSTM stays an LSTM. Each residual uses the kind you pick.
+[feeder] 'n'  <= [branch] replace the per-branch LSTM? [y/N]:
+[config] BRANCH_VISUAL_ENCODER = convlstm2d {}
+[config] BRANCH_TEMPORAL_KIND  = lstm {}
+
+[bbox_mode] decoder bbox columns:
+  [0] normal: bbox used as selected  <-- default
+  [1] zero: bbox columns = 0 (visual-only diagnostic; bbox_branch is zeroed too)
+      note: the VGG crop is still cut around the person, so it still encodes position and size
+[feeder] '0'  <= [bbox_mode] 0/1 [default: 0]:
+[config] ZERO_DECODER_BBOX = False
+
+[visual_norm] standardize VGG16 conv5 maps per channel before the ConvLSTM?
+  [n] no  -- raw VGG16 activations, as cached  <-- default
+  [y] yes -- (x - mean_train) / std_train per channel; statistics from TRAIN only
+[feeder] 'n'  <= [visual_norm] y/n [default: n]:
+[config] VISUAL_NORM = False
+[feeder] 'n'  <= [visual_percentile] use positive-percentile scaling (q=99, no center/clip)? [y/N]:
+[config] USE_PERCENTILE = False
+
+[capacity] presets for the visual branch (every choice except the baseline deviates from the paper):
+  [0] baseline (paper design)  <-- default
+  [1] A: 1x1 bottleneck after ConvLSTM (64 -> 8)
+  [2] B: 1x1 input projection (512 -> 64)
+  [3] A+B
+  [4] A+B with decoder hidden units 64
+  [5] custom (asked step by step)
+[feeder] '0'  <= [capacity] select preset [0-5, default 0]:
+[feeder] 'n'  <= [capacity] add log1p to VGG features before the ConvLSTM (tail test)? [y/N]:
+[feeder] 'n'  <= [capacity] ConvLSTM return_sequences=True? (sequence of maps instead of last step only) [y/N]:
+
+[capacity] parameter budget (visual branch + decoder):
+  ConvLSTM2D 512 -> 64, kernel 2, valid                      590,080
+  decoder LSTM in=2308 (flat 2304 + bbox 4), units=128     1,247,744
+  decoder Dense 128 -> 1                                         129
+  ------------------------------------------------------------------
+  TOTAL                                                    1,837,953
+  share of baseline                                           100.0%
+[capacity] decoder LSTM input width = 2308
+[capacity] baseline selected: this is the paper design, no capacity change.
+[capacity] reminder: any reduction deviates from the paper. Report it as an ablation and compare with a parameter-matched bbox-only control.
+[config] CAPACITY = {'convlstm_filters': 64, 'log1p': False, 'encoder_reduce': 0, 'input_reduce': 0, 'hidden_units': 128, 'return_sequences': False}
+[capacity] this budget is the PIE graph (ConvLSTM + one decoder LSTM). Architecture 'branchattn_temporal' has a different decoder; use the model summary for its parameter count.
+
+[visual_pipeline] experiment A: VGG -> ConvLSTM  (raw)
+
+[log_mode] choose console verbosity for this run:
+  [0] clean  (phase explanations + meaningful metrics only (recommended))  <-- default
+  [1] full  (everything, including raw config dumps (original behavior))
+[feeder] 'n'  <= [log_mode] enter a number from the list above [default: 0 -> 'clean']:
+  ! please enter a number 0-1.
+[feeder] '0'  <= [log_mode] enter a number from the list above [default: 0 -> 'clean']:
+
+[balance_mode] existing balancing strategies:
+  [0] augmentation  (custom method -- geometric + photometric + temporal (shift/speed/occlusion) + micro-jitter)  <-- default
+  [1] undersample_base_article  (PIEPredict-style undersampling (not verified identical to the reference code))
+  [2] none  (no balancing -- raw imbalanced train/val (use with weighted_bce/focal_loss))
+[feeder] '2'  <= [balance_mode] enter a number from the list above [default: 0 -> 'augmentation']:
+[config] BALANCE_MODE = none
+[config] FLOW_REPRESENTATION = summary
+
+[monitor_metric] choose what EarlyStopping/Checkpoint/Plateau monitor:
+  [0] val_nll (min)  -- validation NLL, data term only (no L2)  <-- default
+  [1] val_auc (max)  -- validation ROC-AUC
+  [2] val_loss (min)  -- validation loss incl. L2 (not a generalization metric)
+[feeder] '1'  <= [monitor_metric] enter a number from the list above [default: 0 -> 'val_nll']:
+[config] MONITOR_METRIC = val_auc (mode=max)
+
+--- label task ---
+  [0] binary   intention_prob > 0.5                         <-- default
+  [1] 3-class  same human probability, three equal bins
+      0 if p<1/3 (no cross), 1 if p<2/3 (unsure), 2 otherwise (cross).
+      This is only the binning used by Diving Deeper.
+      It is not their sample length, overlap, or reported table.
+      Loss is categorical_crossentropy. The binary loss menu is not asked.
+[feeder] '0'  <= Select [0/1] (default 0):
+[config] TASK = binary
+
+[loss_function] choose the training loss function:
+  [0] binary_crossentropy  (standard BCE loss)  <-- default
+  [1] focal_loss           (focal loss for class imbalance)
+  [2] weighted_bce         (pos_weight computed AUTOMATICALLY from the train split's real class counts, after balancing/augmentation is applied)
+  [3] composite            (CE + optional focal / smoothing / confidence / ranking)
+  [4] weighted_bce + focal  (weighted BCE + focal; pos_weight automatic or custom)
+[feeder] '4'  <= [loss_function] enter a number from the list above [default: 0]:
+[feeder] ''  <= [bce_plus_focal] gamma [default: 2.0]:
+[feeder] ''  <= [bce_plus_focal] focal_weight [default: 1.0]:
+  [bce_plus_focal] positive-class weight (pos_weight):
+    [0] automatic  (same as weighted_bce: neg/pos on final train split)  <-- default
+    [1] custom     (enter a number; use 1.0 for already-balanced data)
+[feeder] '1'  <= choice [0/1] [default: 0]:
+[feeder] '0.6'  <= custom pos_weight [default: 1.0]:
+[config] LOSS_FUNCTION (family) = wbce_focal_g2.0_w1.0_pw0.6
+
+[clip_mode] choose the gradient-clipping strategy:
+  [0] clipvalue  (element-wise clipping -- each gradient component clamped independently (can distort gradient direction, cheapest))  <-- default
+  [1] clipnorm  (per-variable norm clipping -- each weight tensor's OWN norm clamped separately (direction preserved per-tensor))
+  [2] global_clipnorm  (global norm clipping -- ONE norm across ALL trainable variables, same as torch.nn.utils.clip_grad_norm_ (direction of the full gradient preserved))
+  [3] none  (no gradient clipping)
+[feeder] '3'  <= [clip_mode] enter a number from the list above [default: 0 -> 'clipvalue']:
+[clip_mode] gradient clipping disabled.
+
+[weight_decay] RMSprop weight_decay in TF 2.10.1 / Keras 2.10.0:
+  NOT SUPPORTED. Keras 2.10.0's RMSprop has no 'weight_decay' argument -- any non-zero value crashes at optimizer construction.
+  L2 regularization in this project comes from REGULARIZER_VAL (kernel/recurrent/bias regularizers), which is unaffected by this.
+[feeder] '3'  <= [weight_decay] enter a value [default: 0.0] (non-zero will be rejected in this environment):
+[weight_decay] REJECTED: 3.0 is non-zero and would crash RMSprop in Keras 2.10.0 (no weight_decay support). Forcing 0.0.
+[weight_decay] weight_decay = 0.0
+[config] WEIGHT_DECAY = 0.0
+
+[lstm_recurrent_activation]
+  1) sigmoid       (current code default)
+  2) hard_sigmoid  (official model.h5)
+[feeder] ''  <= Choose [1/2] (Enter = sigmoid):
+
+[normalize_bbox] decoder bbox representation:
+  [0] raw pixels (x1, y1, x2, y2). Same as earlier runs; large values saturate the gates
+  [1] centre-x/W, ground-y/H, log(h/H)/5, log(w/W)/5. Keeps size and ground-position cues
+  (default: [1])
+[feeder] '0'  <= [normalize_bbox] 0/1 [default: 1]:
+[config] normalize_decoder_bbox = False
+[feeder] 'y'  <= [plateau] use ReduceLROnPlateau? [Y/n]:
+[config] LSTM_REC_ACT=sigmoid NORM_BBOX=False USE_PLATEAU=True
+
+[eval_every] how often to compute full train/test metrics during training:
+  [0] every epoch
+  [1] every 5 epochs  <-- default
+  [2] every 10 epochs
+  [3] custom N
+  [4] never (train/test full metrics off; val still every epoch)
+[feeder] '4'  <= [eval_every] enter a number from the list above [default: 1]:
+[config] EVAL_EVERY = never
+
+[final_eval] after training, run the best checkpoint on:
+  [0] test only  <-- default. No train pass, no val pass, no F1 sweep.
+  [1] val and test. Threshold is chosen on val, then applied to both.
+  [2] train, val and test. The old three tables.
+  [3] val only. For choosing a model. Do not report it as the test result.
+[feeder] '3'  <= [final_eval] 0, 1, 2 or 3 [default: 0]:
+[config] FINAL_SPLITS = ['val']
+[final_eval] val only. Use it to choose a model. Do not report this number as the paper test result.
+
+[pose_scale] bbox stays raw pixels either way.
+  A raw feature with a larger range moves the weights more than a 0..1 feature.
+  [0] bbox_relative: x,y inside the current bbox (about 0..1). Raw bbox then dominates the LSTM.  <-- default
+  [1] absolute: x,y in image pixels, same units as raw bbox. Standing location is inside these numbers.
+[feeder] '1'  <= [pose_scale] 0/1 [default: 0]:
+
+[pose_min_height] pose of small pedestrians:
+  Reason: below about 40 px the person is a few dozen pixels tall. YOLO then either finds
+  nobody (all-zero vector) or guesses a default upright skeleton, sometimes with high
+  confidence. Both cases carry almost no body-motion information, and the frame is
+  strongly tied to distance from the camera, which bbox already encodes.
+  [0] keep pose for ALL frames (current behaviour, comparable with earlier runs)  <-- default
+  [1] zero pose when bbox height < 40 px
+  [2] custom threshold
+[feeder] '1'  <= [pose_min_height] 0/1/2 [default: 0]:
+[config] POSE_SCALE = absolute  POSE_MIN_HEIGHT = 40
+[feeder] 'n'  <= [tte] attach time-to-event? (annotation-derived future information: ablation only) [y/N]:
+[config] USE_TTE = False
+[config] preset=none: lr=1e-05 clip_type=none clip_amount=None batch_size=64 normalize_decoder_bbox=False
+[config] CLIP_TYPE = none  CLIP_AMOUNT = None
+[config] BATCH_SIZE = 64  (hp requested 64)
+
+[data_split_type] existing split strategies (verified against pie_data.py):
+  [0] default  (fixed video-SET split: train=[set01,02,04] val=[set05,06] test=[set03] -- matches aras62/PIEPredict/train_test.py CODE (not the paper's stated random 50/40/10 text))  <-- default
+  [1] random  (random PEDESTRIAN-id split, ratios you choose -- matches the paper TEXT's described 50/40/10 protocol)
+  [2] kfold  (k-fold pedestrian-id split -- PIE only gives train/test per fold, val must be carved out of train manually (handled automatically below))
+[feeder] '0'  <= [data_split_type] enter a number from the list above [default: 0 -> 'default']:
+[config] data_split_type = default
+
+[seed] independent seeds:
+  train  : weight init, dropout masks
+  shuffle: epoch order of training windows (Enter = same as train seed)
+  data   : undersampling / augmentation draws
+           balance_mode=none has no random draw: data seed has no effect
+[feeder] '1'  <= [seed] train seed (non-negative int) [default: 1]:
+[feeder] ''  <= [seed] shuffle seed (non-negative int) [default: 1]:
+[feeder] '42'  <= [seed] data seed (non-negative int) [default: 42]:
+  split  : not used (default split is fixed by video sets)
+[config] TRAIN_SEED=1 SHUFFLE_SEED=1 DATA_SEED=42 SPLIT_SEED=42
+[task] output_type = intention_binary (intention_prob > 0.5)
+
+>>> Building train/val/test sequences
+    Loads or builds the (train, val, test) pedestrian tracks according to data_split_type -- cached to disk by content hash, so repeated runs with identical settings are instant.
+D:\PIE codes\PIE_dataset\annotations\set01\video_0001_annt.xml
+[annotations] video set01/video_0001
+[annotations] per-frame pedestrian fields: ['bbox', 'occlusion', 'action', 'cross', 'gesture', 'look']
+[annotations] center is computed from bbox, not stored in the XML
+[annotations] obd_speed and gps_speed belong to the vehicle, not the pedestrian
+Building train/val sequences...
+---------------------------------------------------------
+Loading cached sequence data from D:\PIE codes\PIE_dataset\data_cache\seq_train_74504d6a20b0a553.pkl
+---------------------------------------------------------
+Loading cached sequence data from D:\PIE codes\PIE_dataset\data_cache\seq_val_68b924fa1bb70c41.pkl
+Building test sequence...
+---------------------------------------------------------
+Loading cached sequence data from D:\PIE codes\PIE_dataset\data_cache\seq_test_1d611361479b67a1.pkl
+[offline] pose: cache hit (pose_absolute_h40_crit1_v2_652ba0450e.pkl)
+[offline] scene: cache hit (scene_light1_v2_652ba0450e.pkl)
+
+[sidewalk_rel] relation_to_sidewalk is not Scene-STGCN.
+  Scene-STGCN concatenates a class one-hot onto each object node, then runs an ST-Graph.
+  Here the class is already the column index of scene_critical (sidewalk / light / sign).
+  A constant class vector on the whole summary would add no information.
+  This question only appends 4 numbers. scene (24) and scene_critical (16) are not edited.
+  Dim 0 overlaps scene_critical dim 12 (that one is a full-map distance; this one is local and unsigned).
+  The new number is dim 1: cosine of the ankle step with the direction away from the nearest sidewalk pixel.
+  [n] add nothing  <-- default. Leave this on n inside branch_sweep.
+  [s] new key sidewalk_rel (4). Pick it as its own branch so aux AUC is visible.
+  [p] same as s, plus scene_critical_sw = concat copy, width 20. Original 16-d key stays.
+[feeder] 's'  <= [sidewalk_rel] n/s/p [default: n]:
+[sidewalk_rel] mode=s. Do not compare this run with the 12-arm sweep as if the menu indices were the same.
+[offline] sidewalk_rel: cache hit (sidewalk_rel_v2_s_v2_652ba0450e.pkl)
+tracks=878  min_len=16  max_len=435
+tracks shorter than 15: 0
+
+>>> Applying balance strategy
+    Controls whether the RAW class imbalance in train/val is kept as-is (relying on the loss function to compensate), fixed by discarding majority-class samples (undersampling), or fixed by generating synthetic minority-class copies (augmentation).
+Skipping balancing entirely -- train/val kept at raw, naturally imbalanced class distribution.
+[balance_mode=none] train class counts: positive=638 negative=240 (positive_rate=0.7267)
+[balance_mode=none] val class counts: positive=181 negative=62 (positive_rate=0.7449)
+[attributes] cache hit attributes_index_a8426f4c3df7f9b2.pkl  pedestrians=1842
+
+=== ALL discovered attribute keys ===
+SAFE (can be attached):
+  age  (width=4)
+  gender  (width=3)
+  intersection  (width=5)
+  num_lanes  (width=1)
+  signalized  (width=4)
+  traffic_direction  (width=1)
+LEAKY (listed but NEVER attached):
+  critical_point    *** LEAKAGE WARNING ***  This is the ground-truth label or future timing. Using it as input is scientifically invalid and not comparable to any paper.
+  crossing    *** LEAKAGE WARNING ***  This is the ground-truth label or future timing. Using it as input is scientifically invalid and not comparable to any paper.
+  crossing_point    *** LEAKAGE WARNING ***  This is the ground-truth label or future timing. Using it as input is scientifically invalid and not comparable to any paper.
+  exp_start_point    *** LEAKAGE WARNING ***  This is the ground-truth label or future timing. Using it as input is scientifically invalid and not comparable to any paper.
+  intention_prob    *** LEAKAGE WARNING ***  This is the ground-truth label or future timing. Using it as input is scientifically invalid and not comparable to any paper.
+
+[pedestrian attributes] select SAFE features to attach:
+  [0] age_node  (4 numbers per frame)
+  [1] gender_node  (3 numbers per frame)
+  [2] intersection_node  (5 numbers per frame)
+  [3] signalized_node  (4 numbers per frame)
+  [4] traffic_direction_node  (1 numbers per frame)
+  [5] num_lanes_node  (1 numbers per frame)
+  [a] all safe
+  [n] none
+[feeder] 'n'  <= Enter comma-separated indices, 'a' or 'n' [default: n]:
+[attributes] selected SAFE nodes: []
+[scene] cache hit scene_index_b18c9b278eb543c0.pkl  videos=53
+[scene] track counts by XML label:
+    crosswalk        366
+    pedestrian       1842
+    sign             119
+    traffic_light    577
+    transit_station  36
+    vehicle          1682
+
+[scene] which annotated objects become decoder features?
+  [0] crosswalk + traffic light. Paper Table II best (AUC 0.86).  <-- default
+  [a] all six paper nodes. Their own table: AUC 0.85, below [0].
+  [1] pd_node  -> other pedestrian (not the target)
+  [2] vh_node  -> vehicle
+  [3] tl_node  -> traffic light + lamp state
+  [4] st_node  -> transit station (sign type bus_stop or train_stop)
+  [5] sg_node  -> traffic sign (every other sign type)
+  [6] cw_node  -> crosswalk
+[scene] XML also has ['transit_station']. Not turned into nodes.
+[scene] age, gender and intention_prob are not offered. intention_prob is the label.
+[feeder] '0'  <= [scene] 0, a, or indices such as 3,6 [default: 0]:
+[scene] selected ['cw_node', 'tl_node']
+[scene] do not also select light_color if tl_node is selected.
+[scene] cw_node  frames present=0.559  width=5
+[scene] tl_node  frames present=0.471  width=9
+[scene] cw_node  frames present=0.588  width=5
+[scene] tl_node  frames present=0.535  width=9
+[scene] cw_node  frames present=0.644  width=5
+[scene] tl_node  frames present=0.720  width=9
+[scene] tracks=878  positive_rate=0.727
+[scene] cw_node max|mean_pos-mean_neg|=0.5229
+    present    gap=0.5229  pos=0.7004  neg=0.1775
+    dx         gap=0.0400  pos=-0.0480  neg=-0.0079
+    dy         gap=0.0431  pos=0.0584  neg=0.0153
+    w          gap=0.2318  pos=0.3087  neg=0.0768
+    h          gap=0.0419  pos=0.0581  neg=0.0162
+[scene] tl_node max|mean_pos-mean_neg|=0.4660
+    present    gap=0.4660  pos=0.6004  neg=0.1344
+    dx         gap=0.0051  pos=-0.0104  neg=-0.0155
+    dy         gap=0.0597  pos=-0.0737  neg=-0.0141
+    w          gap=0.0049  pos=0.0060  neg=0.0011
+    h          gap=0.0174  pos=0.0213  neg=0.0039
+    undefined  gap=0.0000  pos=0.0000  neg=0.0000
+    red        gap=0.1832  pos=0.2306  neg=0.0474
+    yellow     gap=0.0318  pos=0.0357  neg=0.0039
+    green      gap=0.2510  pos=0.3341  neg=0.0831
+[motion_rel] attached motion_rel width=8  frames_with_cw=42394 tl=35750 flow=0
+[motion_rel] 0 cos(vel,cw)  1 closing_cw  2 lateral_cw  3 cos(vel,tl)  4 closing_tl  5 cos(flow,cw)  6 cos(vel,flow)  7 valid
+[motion_rel] train class gap (track mean). Raw velocity gap in the last log was 0.0017.
+    cos_vel_cw     gap=0.1634  pos=-0.2769  neg=-0.1135
+    closing_cw     gap=0.0130  pos=-0.0157  neg=-0.0028
+    lateral_cw     gap=0.0040  pos=0.0051  neg=0.0011
+    cos_vel_tl     gap=0.1347  pos=-0.2315  neg=-0.0968
+    closing_tl     gap=0.0058  pos=-0.0087  neg=-0.0029
+    cos_flow_cw    gap=0.0000  pos=0.0000  neg=0.0000
+    cos_vel_flow   gap=0.0000  pos=0.0000  neg=0.0000
+    valid          gap=0.4657  pos=0.6996  neg=0.2339
+[motion_rel] attached motion_rel width=8  frames_with_cw=12480 tl=11363 flow=0
+[motion_rel] 0 cos(vel,cw)  1 closing_cw  2 lateral_cw  3 cos(vel,tl)  4 closing_tl  5 cos(flow,cw)  6 cos(vel,flow)  7 valid
+[motion_rel] train class gap (track mean). Raw velocity gap in the last log was 0.0017.
+    cos_vel_cw     gap=0.3285  pos=-0.4666  neg=-0.1382
+    closing_cw     gap=0.0186  pos=-0.0227  neg=-0.0041
+    lateral_cw     gap=0.0037  pos=0.0061  neg=0.0024
+    cos_vel_tl     gap=0.3624  pos=-0.3757  neg=-0.0133
+    closing_tl     gap=0.0174  pos=-0.0181  neg=-0.0007
+    cos_flow_cw    gap=0.0000  pos=0.0000  neg=0.0000
+    cos_vel_flow   gap=0.0000  pos=0.0000  neg=0.0000
+    valid          gap=0.5075  pos=0.7455  neg=0.2380
+[motion_rel] attached motion_rel width=8  frames_with_cw=38515 tl=43047 flow=0
+[motion_rel] 0 cos(vel,cw)  1 closing_cw  2 lateral_cw  3 cos(vel,tl)  4 closing_tl  5 cos(flow,cw)  6 cos(vel,flow)  7 valid
+[motion_rel] train class gap (track mean). Raw velocity gap in the last log was 0.0017.
+    cos_vel_cw     gap=0.2487  pos=-0.3565  neg=-0.1078
+    closing_cw     gap=0.0167  pos=-0.0207  neg=-0.0040
+    lateral_cw     gap=0.0045  pos=0.0056  neg=0.0011
+    cos_vel_tl     gap=0.2221  pos=-0.3400  neg=-0.1179
+    closing_tl     gap=0.0126  pos=-0.0168  neg=-0.0042
+    cos_flow_cw    gap=0.0000  pos=0.0000  neg=0.0000
+    cos_vel_flow   gap=0.0000  pos=0.0000  neg=0.0000
+    valid          gap=0.5638  pos=0.8061  neg=0.2423
+[flow] not selected: nothing loaded
+
+>>> Finalizing the loss function
+    For weighted_bce, pos_weight is computed HERE from the TRAIN split's real, final class counts (after any balancing above) -- never from val/test, and never a hardcoded guess.
+[config] LOSS_FUNCTION (final) = wbce_focal_g2.0_w1.0_pw0.6
+[config] DATA_SPLIT_TAG = defaultSplit
+
+[feature check] numeric / empty / class gap:
+  bbox: dim=4 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.000 std=324.4005 max|mean_pos-mean_neg|=13.6033
+  center: dim=2 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.000 std=320.1142 max|mean_pos-mean_neg|=10.1935
+  occlusion: dim=1 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.487 std=0.4162 max|mean_pos-mean_neg|=0.1749
+  gesture: dim=1 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.995 std=0.0810 max|mean_pos-mean_neg|=0.0100
+  look: dim=1 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.596 std=0.2977 max|mean_pos-mean_neg|=0.0841
+  action: dim=1 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.467 std=0.4638 max|mean_pos-mean_neg|=0.0329
+  cross: dim=1 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.938 std=0.1296 max|mean_pos-mean_neg|=0.0018
+  pose: dim=51 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.000 std=435.4612 max|mean_pos-mean_neg|=253.2566
+  pose_dyn: dim=16 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.000 std=0.3593 max|mean_pos-mean_neg|=0.0648
+  pose_critical: dim=16 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.002 std=1.2385 max|mean_pos-mean_neg|=0.5631
+  scene: dim=24 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.000 std=0.2342 max|mean_pos-mean_neg|=0.2114
+  scene_critical: dim=16 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.000 std=1.3516 max|mean_pos-mean_neg|=2.2362
+  light_color: dim=4 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.113 std=0.3545 max|mean_pos-mean_neg|=0.3712
+  sidewalk_rel: dim=4 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.002 std=0.2807 max|mean_pos-mean_neg|=0.1593
+  cw_node: dim=5 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.386 std=0.3349 max|mean_pos-mean_neg|=0.5229
+  tl_node: dim=9 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.511 std=0.3074 max|mean_pos-mean_neg|=0.4660
+  velocity: dim=4 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.002 std=0.0171 max|mean_pos-mean_neg|=0.0017
+  motion_rel: dim=8 empty=0 nonnumeric=0 nan=0.000 zero_rows=0.372 std=0.3748 max|mean_pos-mean_neg|=0.4657
+
+[useful] rank by class gap on TRAIN tracks. Gap is not aux AUC and not test AUC.
+[useful] A lower decision threshold raises recall and cuts specificity. It is not a feature.
+feature                    gap    zero  reading
+pose                  253.2566   0.000  motion. Keep only if its later val aux AUC is above 0.60
+bbox                   13.6033   0.000  separates track labels. Confirm with val aux AUC before keeping
+center                 10.1935   0.000  separates track labels. Confirm with val aux AUC before keeping
+scene_critical          2.2362   0.000  separates track labels. Confirm with val aux AUC before keeping
+pose_critical           0.5631   0.002  motion. Keep only if its later val aux AUC is above 0.60
+cw_node                 0.5229   0.386  oracle/presence. Agreement can rise; specificity at that place can fall
+tl_node                 0.4660   0.511  oracle/presence. Agreement can rise; specificity at that place can fall
+motion_rel              0.4657   0.372  oracle/presence. Agreement can rise; specificity at that place can fall
+light_color             0.3712   0.113  separates track labels. Confirm with val aux AUC before keeping
+scene                   0.2114   0.000  separates track labels. Confirm with val aux AUC before keeping
+occlusion               0.1749   0.487  separates track labels. Confirm with val aux AUC before keeping
+sidewalk_rel            0.1593   0.002  separates track labels. Confirm with val aux AUC before keeping
+look                    0.0841   0.596  separates track labels. Confirm with val aux AUC before keeping
+pose_dyn                0.0648   0.000  motion. Keep only if its later val aux AUC is above 0.60
+action                  0.0329   0.467  class means almost equal. Not a recall feature
+
+[effect] notes are mechanisms, not promised gains.
+    motion: may help recall if the body or flow actually changes.
+    scene-prior: constant on the track; can hurt specificity at that place.
+    oracle: ground-truth box of this frame. Strong correlate, not a deployed sensor.
+
+[decoder_features] decoder input = bbox (always) + optional extras:
+[grouping] OFF (branch_mode=gated_add, branch_group_mode=separate): one row and one branch per feature.
+  [0] bbox only (raw bbox, 4 numbers; plus VGG16 context) <-- default
+  [1] +center (2 numbers per frame) -- derived from bbox, redundant
+  [2] +occlusion (1 numbers per frame)
+  [3] +gesture (1 numbers per frame) -- human annotation, NOT available at deployment, NOT comparable to the paper
+  [4] +look (1 numbers per frame) -- human annotation, NOT available at deployment, NOT comparable to the paper
+  [5] +action (1 numbers per frame) -- human annotation, NOT available at deployment, NOT comparable to the paper
+  [6] +cross (1 numbers per frame) -- human annotation, NOT available at deployment, NOT comparable to the paper
+  [7] +pose (51 numbers per frame) | effect: body shape. Weak compared with pose_dyn. Distance is already in bbox.
+  [8] +pose_dyn (16 numbers per frame) | effect: body motion. Mild cue for recall, not a scene prior.
+  [9] +pose_critical (16 numbers per frame) -- 16 body ratios from COCO joints; not a sitting/phone label | effect: body ratios. Easy to overfit. Not a crossing action.
+  [10] +scene (24 numbers per frame)
+  [11] +scene_critical (16 numbers per frame) -- 16 relations to sidewalk / light / sign | effect: segformer relations. Last run aux AUC ~0.71, and fusion did not beat that branch.
+  [12] +light_color (4 numbers per frame)
+  [13] +sidewalk_rel (4 numbers per frame) -- 4-d append-only. Does not replace scene_critical. Dim 0 is unsigned and local | effect: local unsigned sidewalk distance plus ankle-step cosine. Dim 2 is 0. Not a class one-hot.
+  [14] +cw_node (5 numbers per frame) -- ORACLE: closest annotated crosswalk, current frame | effect: ORACLE crosswalk. Last train gap on presence ~0.52. Strong positive correlate and a shortcut.
+  [15] +tl_node (9 numbers per frame) -- ORACLE: closest annotated traffic light + lamp state; not with light_color | effect: ORACLE traffic light. Presence gap ~0.47. Do not also select light_color.
+  [16] +velocity (4 numbers per frame) | effect: motion. Possible recall cue if direction is used. Class gap in the last log was ~0.
+  [17] +motion_rel (8 numbers per frame) -- ORACLE-derived (uses cw_node/tl_node): velocity and flow_res projected onto cw/tl direction. Not Scene-STGCN. Zero if cw_node and tl_node were not selected
+  [18] +bbox_branch (4 numbers per frame) -- separate copy of the raw bbox, its own parallel branch (scaling asked next)
+[feeder] '14,15,13'  <= [decoder_features] extra indices, comma-separated (e.g. 1,3) [default: 0]:
+[config] decoder_input_type = ['bbox', 'cw_node', 'tl_node', 'sidewalk_rel']
+
+[extra_norm] scaling of pose/occlusion/scene columns (not bbox):
+  [0] none: leave extras as attach_* wrote them.  <-- default
+  [1] zscore: train mean/std on extra columns only, applied to val and test. Bbox is still raw, so bbox can still dominate.
+[feeder] '1'  <= [extra_norm] 0/1 [default: 0]:
+
+[feature_norm] one scale per branch. A pack is not asked once per column.
+  cw_node  [member std 0.3349..0.3349]
+    [0] none: leave values as they are  <-- default
+    [1] zscore: z-score with train statistics
+    [2] x5: multiply by 5
+    [3] x10: multiply by 10
+    [4] x20: multiply by 20
+    [5] x50: multiply by 50
+    [6] x100: multiply by 100
+    [7] custom: multiply by a number you type
+[feeder] '1'  <= [cw_node] 0..7 [default: 0]:
+[feature_norm] cw_node -> zscore on ['cw_node']
+  tl_node  [member std 0.3074..0.3074]
+    [0] none: leave values as they are  <-- default
+    [1] zscore: z-score with train statistics
+    [2] x5: multiply by 5
+    [3] x10: multiply by 10
+    [4] x20: multiply by 20
+    [5] x50: multiply by 50
+    [6] x100: multiply by 100
+    [7] custom: multiply by a number you type
+[feeder] '1'  <= [tl_node] 0..7 [default: 0]:
+[feature_norm] tl_node -> zscore on ['tl_node']
+  sidewalk_rel  [member std 0.2807..0.2807]
+    [0] none: leave values as they are
+    [1] zscore: z-score with train statistics  <-- default
+    [2] x5: multiply by 5
+    [3] x10: multiply by 10
+    [4] x20: multiply by 20
+    [5] x50: multiply by 50
+    [6] x100: multiply by 100
+    [7] custom: multiply by a number you type
+[feeder] '1'  <= [sidewalk_rel] 0..7 [default: 1]:
+[feature_norm] sidewalk_rel -> zscore on ['sidewalk_rel']
+[config] feature_norm = {'cw_node': 'zscore', 'tl_node': 'zscore', 'sidewalk_rel': 'zscore'}
+[config] ARCHITECTURE  = branchattn_temporal
+[config] FUSION        = branchattn_temporal
+[config] FEATURE_TARGET= decoder
+[config] BRANCH_MODE   = gated_add
+[config] ZERO_VISUAL   = False
+[config] TEMPORAL_FUSION = pie_concat
+
+--- Auxiliary per-branch loss (any multi-branch architecture) ---
+  0   off (only the loss on the fused output)  <-- default
+  >0  every branch gets its own sigmoid head; the TOTAL aux weight is split equally
+      between the heads (main loss weight stays 1.0). Try 0.25 / 0.5 / 1.0.
+[feeder] '0.25'  <= aux_loss_weight (default 0.0):
+[config] AUX_LOSS_WEIGHT = 0.25
+[config] TEMPORAL_ENCODER = None
+[config] TEMPORAL_HP      = {}
+[config] USE_TTE  = False
+[config] FLOW_FEATURES   = []
+
+[run_name] existing run folders under:
+  D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal
+  [0] BAttnT9_bbox_context_occlusion_look_action_cross_pose_scene_velocity_randomSplit_r0.5-0.4-0.1_clipvalue0.3_noBalance_Reg0.001_LR1e-5_lsdr0.4_lsre0.2_esmd0.0001_esp15_focal_loss_g1.8_a0.25_val_auc_seed42_recHS_noNorm_pabs_ev10_15_8_1405-23h04m05s
+  [1] vdz_BAttnT2_bbox_context_randomSplit
+  [2] BAttnT2_bbox_context_randomSplit
+  [3] relational offline features_BAttnT7_bbox_context_pose_dyn_scene_critical_flow_rel_ped_crop_flow_rel_bbox_crop_flow_res_defaultSplit
+  [4] strongBranches_aux.5_BAttnT6_bbox_context_pose_dyn_scene_critical_flow_rel_ped_crop_flow_res_defaultSplit
+  [5] strong_branches_hard on non cros_BAttnT5_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit
+  [6] mamba temporal encoder_BAttnT5_mamba_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit
+  [7] mamba temporal encoder_BAttnT5_mamba_bmamba_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit
+  [8] mamba temporal encoder_BAttnT5_mamba_bmamba_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit_run2
+  [9] mamba temporal encoder_BAttnT5_mamba_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit_run2
+  [10] mamba temporal encoder_BAttnT5_mamba3_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit
+  [11] mamba3 temporal encoder_BAttnT5_mamba3_bbox_context_pose_dyn_scene_critical_flow_res_defaultSplit
+  [12] Base seq len 30_45 __BAttnT2_bbox_context_defaultSplit
+  [13] BAttnT8_bbox_context_pose_critical_scene_critical_flow_rel_ped_crop_flow_rel_bbox_crop_flow_res_flow_critical_defaultSplit
+  [14] aA_BAttnT3_bbox_context_scene_critical_defaultSplit
+  [15] aC_BAttnT8_bbox_context_pose_critical_scene_critical_flow_res_flow_rel_ped_crop_flow_rel_bbox_crop_flow_critical_defaultSplit
+  [16] aB_BAttnT4_bbox_context_scene_critical_pose_critical_defaultSplit
+  [17] aD_BAttnT4_bbox_context_scene_critical_light_color_defaultSplit
+  [18] GatedDense_gated_add_BAttnT6_bbox_context_pose_critical_scene_critical_light_color_flow_critical_defaultSplit
+  [19] gated_add_BAttnT8_bbox_context_pose_critical_scene_critical_light_color_flow_res_flow_critical_intention_3class_defaultSplit
+  [20] resnet_resnet50_gated_add_BAttnT8_bbox_context_pose_dyn_pose_critical_scene_critical_light_color_flow_res_flow_critical_defaultSplit
+  [21] resnet_resnet50_gated_add_BAttnT8_bin_defaultSplit
+  [22] resnet_resnet50_gated_add_BAttnT6_3c_defaultSplit
+  [23] gated_add_BAttnT8_bin_defaultSplit
+  [24] gated_add_BAttnT9_3c_defaultSplit
+  [25] gated_add_BAttnT9_bin_randomSplit
+  [26] gated_add_BAttnT9_bin_randomSplit_ft1
+  [27] posWei.5_gated_add_BAttnT8_bin_randomSplit
+  [28] gated_add_BAttnT6_bin_defaultSplit
+  [29] 1aux_gated_add_BAttnT12_bin_defaultSplit
+  [30] gated_add_BAttnT7_bin_defaultSplit
+  [31] scr_core_gated_add_BAttnT2_bin_defaultSplit
+  [32] c3_gated_gated_add_BAttnT6_3c_defaultSplit_01
+  [33] c3_gated_gated_add_BAttnT6_3c_defaultSplit
+  [34] gated_add_BAttnT18_bin_defaultSplit
+  [35] gated_add_BAttnT17_bin_defaultSplit
+  [36] nodes_gated_add_BAttnT7_bin_defaultSplit
+  [37] gated_add_BAttnT18_bin_defaultSplit_run2
+  [38] Star_gated_add_BAttnT8_bin_defaultSplit
+  [39] Star_flow+pose+scene_gated_add_BAttnT24_bin_defaultSplit
+  [40] gated_add_BAttnT6_bin_defaultSplit_run2
+  [41] gated_add_BAttnT5_bin_defaultSplit
+  [42] Star_gated_add_BAttnT6_bin_defaultSplit
+  [43] Star_gated_add_BAttnT5_bin_defaultSplit
+  [44] sw_bbox_gated_add_BAttnT2_bin_defaultSplit
+  [45] sw_pose_gated_add_BAttnT3_bin_defaultSplit
+  [46] sw_scrit_gated_add_BAttnT3_bin_defaultSplit
+  [47] sw_pose_scrit_gated_add_BAttnT4_bin_defaultSplit
+  [48] sw_cwtl_gated_add_BAttnT4_bin_defaultSplit
+  [49] sw_cwtl_pose_gated_add_BAttnT5_bin_defaultSplit
+  [50] sw_cwtl_scrit_gated_add_BAttnT5_bin_defaultSplit
+  [51] sw_cwtl_pose_scrit_gated_add_BAttnT6_bin_defaultSplit
+  [52] sw_star_Star_gated_add_BAttnT4_bin_defaultSplit
+  [53] sw_star_pose_Star_gated_add_BAttnT5_bin_defaultSplit
+  [54] sw_star_scrit_Star_gated_add_BAttnT5_bin_defaultSplit
+  [55] sw_star_pose_scrit_Star_gated_add_BAttnT6_bin_defaultSplit
+  [56] sw_scrit_sw_gated_add_BAttnT4_bin_defaultSplit
+  [57] sw_scrit_pcrit_gated_add_BAttnT4_bin_defaultSplit
+  [58] sw_scrit_sw2_gated_add_BAttnT4_bin_defaultSplit
+[feeder] 'sw_cwtl_sw2'  <= [run_name] enter an OPTIONAL prefix for this NEW run (prepended to the auto hyperparameter tag 'gate
+
+[config] ARCHITECTURE = branchattn_temporal
+[config] RUN_NAME     = sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit
+[seed] TF op determinism ENABLED
+Run dir      -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit
+Console log  -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\logs\console_04Dec2026-17h46m16s.txt
+[choices] saved to D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\choices.json
+
+--- architecture hyperparams ---
+hidden_units          -> 128
+convlstm_filters      -> 64
+convlstm_kernel       -> 2
+regularizer_val       -> 0.001
+lstm_dropout          -> 0.4
+lstm_rec_dropout      -> 0.2
+lstm_rec_activation   -> sigmoid
+branch_mode           -> gated_add
+branch_visual_encoder -> convlstm2d
+branch_temporal_kind  -> lstm
+branch_visual_hp      -> {}
+branch_temporal_hp    -> {}
+aux_loss_weight       -> 0.25
+
+--- optimizer/training hyperparams ---
+lr                    -> 1e-05
+clip_type             -> none
+clip_amount           -> None
+weight_decay          -> 0.0
+batch_size            -> 64
+es_min_delta          -> 0.0001
+es_patience           -> 10
+use_plateau           -> True
+monitor_metric        -> val_auc (mode=max)
+loss                  -> wbce_focal_g2.0_w1.0_pw0.6
+
+--- data hyperparams ---
+data_split_type       -> default
+balance_mode          -> none
+val_augment_mode      -> None
+normalize_decoder_bbox-> False
+pose_scale            -> absolute
+feature_target        -> decoder
+fusion                -> branchattn_temporal
+extra_norm            -> zscore
+feature_norm          -> {'cw_node': 'zscore', 'tl_node': 'zscore', 'sidewalk_rel': 'zscore'}
+zero_visual           -> False
+[summary] written to D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\run_summary.txt
+
+GPUs visible to TF: [PhysicalDevice(name='/physical_device:GPU:0', device_type='GPU')]
+Running with GPU enabled.
+[config] temporal_encoder = None
+[config] branch_group_mode=separate use_scene_graph=False
+[config] flow_representation=summary
+[config] model.normalize_decoder_bbox = False
+[config] branch_mode=gated_add temporal_fusion=pie_concat
+[config] routing fusion=branchattn_temporal target=decoder extra_norm=zscore pose_scale=absolute zero_visual=False use_visual=True
+PIEIntentExperiment(framework='tensorflow', architecture='branchattn_temporal', run_name='sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit', run_dir='D:\\PIE codes\\PIE_dataset\\experiments\\tensorflow\\branchattn_temporal\\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit')
+Epochs for this run -> 400
+
+>>> Training
+    Runs model.fit() with early stopping and checkpointing on the chosen monitor metric. Per-epoch train/val/test metrics printed below use the SAME overlap as the training windows -- these differ from the final evaluation numbers below, which use overlap=1 unless an overlap=0.5 pass is requested.
+min_track_size = 15
+seq_overlap_rate = 0.5
+[config] z-score 'cw_node' fit on 138450 rows (train only)
+[config] z-score 'tl_node' fit on 138450 rows (train only)
+[config] z-score 'sidewalk_rel' fit on 138450 rows (train only)
+[config] feature spans: [('bbox', 0, 4), ('cw_node', 4, 9), ('tl_node', 9, 18), ('sidewalk_rel', 18, 22)]
+[config] decoder input width = 22 from ['bbox', 'cw_node', 'tl_node', 'sidewalk_rel']
+[backbone] extractor=vgg16 cached map=(7, 7, 512)
+[config] feature spans: [('bbox', 0, 4), ('cw_node', 4, 9), ('tl_node', 9, 18), ('sidewalk_rel', 18, 22)]
+[config] decoder input width = 22 from ['bbox', 'cw_node', 'tl_node', 'sidewalk_rel']
+[windows] train=9230 val=2593 test=0 obs=15 overlap=0.5
+feature_shape from context_model: (7, 7, 512)
+[features] reusing stacked cache D:\PIE codes\PIE_dataset/data/data\pie\train\features_context_pad_resize\vgg16_none_prep1_stacked_train_9230_15_82e3c89f9667_7x7x512.dat
+[features] reusing stacked cache D:\PIE codes\PIE_dataset/data/data\pie\val\features_context_pad_resize\vgg16_none_prep1_stacked_val_2593_15_9f0b34adf7bc_7x7x512.dat
+[seed] global seed = 1 (weights/dropout/shuffle)
+[config] fusion=branchattn_temporal feature_target=decoder decoder_width=22 extra_width=18
+[visual_pipeline] graph order: VGG -> (raw) -> ConvLSTM
+[config] extra_input_dropout=0.0 (core keeps 0.4)
+[config] branch_mode=gated_add temporal_attention=True
+[config] branch_temporal_kind=lstm {}
+[config] gated_add group_mode=separate parsed=[] scene_star=False
+[config] gated_add: core always kept; 3 independent residual gates
+[config] gated_add: branch_kind=lstm temporal_attention=True
+[warning] gates are independent sigmoids, not a softmax. A gate near 0 drops only its own residual. The core stays.
+[config] aux heads (train only): ['aux_core_bbox_visual', 'aux_cw_node', 'aux_tl_node', 'aux_sidewalk_rel']
+Model: "model"
+__________________________________________________________________________________________________
+ Layer (type)                   Output Shape         Param #     Connected to                     
+==================================================================================================
+ encoder_input (InputLayer)     [(None, 15, 7, 7, 5  0           []                               
+                                12)]                                                              
+                                                                                                  
+ conv_lstm2d (ConvLSTM2D)       (None, 6, 6, 64)     590080      ['encoder_input[0][0]']          
+                                                                                                  
+ encoder_flatten (Flatten)      (None, 2304)         0           ['conv_lstm2d[0][0]']            
+                                                                                                  
+ decoder_input (InputLayer)     [(None, 15, 22)]     0           []                               
+                                                                                                  
+ repeat_vector (RepeatVector)   (None, 15, 2304)     0           ['encoder_flatten[0][0]']        
+                                                                                                  
+ bbox_slice (SliceColumns)      (None, 15, 4)        0           ['decoder_input[0][0]']          
+                                                                                                  
+ slice_cw_node (SliceColumns)   (None, 15, 5)        0           ['decoder_input[0][0]']          
+                                                                                                  
+ core_concat (Concatenate)      (None, 15, 2308)     0           ['repeat_vector[0][0]',          
+                                                                  'bbox_slice[0][0]']             
+                                                                                                  
+ branch_cw_node (LSTM)          (None, 15, 128)      68608       ['slice_cw_node[0][0]']          
+                                                                                                  
+ slice_tl_node (SliceColumns)   (None, 15, 9)        0           ['decoder_input[0][0]']          
+                                                                                                  
+ core_decoder (LSTM)            (None, 128)          1247744     ['core_concat[0][0]']            
+                                                                                                  
+ tattn_cw_node (AdditiveTempora  (None, 128)         8320        ['branch_cw_node[0][0]']         
+ lAttention)                                                                                      
+                                                                                                  
+ branch_tl_node (LSTM)          (None, 15, 128)      70656       ['slice_tl_node[0][0]']          
+                                                                                                  
+ slice_sidewalk_rel (SliceColum  (None, 15, 4)       0           ['decoder_input[0][0]']          
+ ns)                                                                                              
+                                                                                                  
+ gate_in_cw_node (Concatenate)  (None, 256)          0           ['core_decoder[0][0]',           
+                                                                  'tattn_cw_node[0][0]']          
+                                                                                                  
+ tattn_tl_node (AdditiveTempora  (None, 128)         8320        ['branch_tl_node[0][0]']         
+ lAttention)                                                                                      
+                                                                                                  
+ branch_sidewalk_rel (LSTM)     (None, 15, 128)      68096       ['slice_sidewalk_rel[0][0]']     
+                                                                                                  
+ gate_cw_node (Dense)           (None, 1)            257         ['gate_in_cw_node[0][0]']        
+                                                                                                  
+ gate_in_tl_node (Concatenate)  (None, 256)          0           ['core_decoder[0][0]',           
+                                                                  'tattn_tl_node[0][0]']          
+                                                                                                  
+ tattn_sidewalk_rel (AdditiveTe  (None, 128)         8320        ['branch_sidewalk_rel[0][0]']    
+ mporalAttention)                                                                                 
+                                                                                                  
+ gated_cw_node (Multiply)       (None, 128)          0           ['gate_cw_node[0][0]',           
+                                                                  'tattn_cw_node[0][0]']          
+                                                                                                  
+ gate_tl_node (Dense)           (None, 1)            257         ['gate_in_tl_node[0][0]']        
+                                                                                                  
+ gate_in_sidewalk_rel (Concaten  (None, 256)         0           ['core_decoder[0][0]',           
+ ate)                                                             'tattn_sidewalk_rel[0][0]']     
+                                                                                                  
+ add_cw_node (Add)              (None, 128)          0           ['core_decoder[0][0]',           
+                                                                  'gated_cw_node[0][0]']          
+                                                                                                  
+ gated_tl_node (Multiply)       (None, 128)          0           ['gate_tl_node[0][0]',           
+                                                                  'tattn_tl_node[0][0]']          
+                                                                                                  
+ gate_sidewalk_rel (Dense)      (None, 1)            257         ['gate_in_sidewalk_rel[0][0]']   
+                                                                                                  
+ add_tl_node (Add)              (None, 128)          0           ['add_cw_node[0][0]',            
+                                                                  'gated_tl_node[0][0]']          
+                                                                                                  
+ gated_sidewalk_rel (Multiply)  (None, 128)          0           ['gate_sidewalk_rel[0][0]',      
+                                                                  'tattn_sidewalk_rel[0][0]']     
+                                                                                                  
+ add_sidewalk_rel (Add)         (None, 128)          0           ['add_tl_node[0][0]',            
+                                                                  'gated_sidewalk_rel[0][0]']     
+                                                                                                  
+ decoder_dense (Dense)          (None, 1)            129         ['add_sidewalk_rel[0][0]']       
+                                                                                                  
+==================================================================================================
+Total params: 2,071,044
+Trainable params: 2,071,044
+Non-trainable params: 0
+__________________________________________________________________________________________________
+[arch] BUILT via feature_routing: fusion=branchattn_temporal feature_target=decoder zero_visual=False
+[aux] heads=['aux_core_bbox_visual', 'aux_cw_node', 'aux_tl_node', 'aux_sidewalk_rel'] weight each=0.0625 (main weight 1.0)
+[loss identity] loss/val_loss = weighted head losses + L2. decoder_dense_loss = main head only (one number; weighted-BCE and focal are not logged separately). aux_*_loss = that aux head only. nll in the metrics table is probability NLL, not this objective.
+Wrote configs to D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\configs
+Wrote hyperparams to D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\hyperparams.json
+[stop] to stop cleanly after the current epoch, create the file: D:\PIE codes\PIE_dataset\STOP
+[lr] initial learning rate = 1.000e-05
+
+epoch 1
+  train loss
+total=3.3923| main=0.6990| aux_core_bbox_visual=0.6855| aux_cw_node=0.6619| aux_sidewalk_rel=0.6744| aux_tl_node=0.6594
+  val loss
+total=3.2797| main=0.6290| aux_core_bbox_visual=0.6343| aux_cw_node=0.6528| aux_sidewalk_rel=0.6685| aux_tl_node=0.6541
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.6961 | majority_acc=0.7119 | precision=0.7312 | recall=0.9063 | specificity=0.1767 | balanced_acc=0.5415 | f1=0.8094
+auc=0.5888 | ap=0.7688 | nll=0.6347 | ece=0.1515 | pmean=0.5710 | pstd=0.0522
+
+  val branch AUC
+  aux_core_bbox_visual=0.5900 | aux_cw_node=0.7277 | aux_tl_node=0.6323 | aux_sidewalk_rel=0.4827
+  [branch tag] aux_sidewalk_rel~chance
+epoch 1  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.572 open=0.983 | tl_node: mean=0.447 open=0.185 | sidewalk_rel: mean=0.541 open=0.784
+  mean = average learned sigmoid. That is the residual coefficient.
+  open = fraction of val windows with gate > 0.5. open is not top1.
+  core weight is fixed at 1. It is not a softmax weight and not a gate.
+
+epoch 2
+  train loss
+total=3.2631| main=0.6465| aux_core_bbox_visual=0.6771| aux_cw_node=0.6535| aux_sidewalk_rel=0.6708| aux_tl_node=0.6465
+  val loss
+total=3.1742| main=0.5985| aux_core_bbox_visual=0.6330| aux_cw_node=0.6462| aux_sidewalk_rel=0.6657| aux_tl_node=0.6445
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7300 | majority_acc=0.7119 | precision=0.7518 | recall=0.9269 | specificity=0.2436 | balanced_acc=0.5853 | f1=0.8302
+auc=0.6990 | ap=0.8070 | nll=0.6035 | ece=0.1478 | pmean=0.5851 | pstd=0.0742
+
+  val branch AUC
+  aux_core_bbox_visual=0.5939 | aux_cw_node=0.7651 | aux_tl_node=0.6594 | aux_sidewalk_rel=0.4873
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 2  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.583 open=0.998 | tl_node: mean=0.459 open=0.223 | sidewalk_rel: mean=0.547 open=0.796
+
+epoch 3
+  train loss
+total=3.1523| main=0.6096| aux_core_bbox_visual=0.6758| aux_cw_node=0.6454| aux_sidewalk_rel=0.6669| aux_tl_node=0.6329
+  val loss
+total=3.0908| main=0.5870| aux_core_bbox_visual=0.6368| aux_cw_node=0.6396| aux_sidewalk_rel=0.6631| aux_tl_node=0.6357
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7397 | majority_acc=0.7119 | precision=0.7909 | recall=0.8624 | specificity=0.4364 | balanced_acc=0.6494 | f1=0.8251
+auc=0.7173 | ap=0.8057 | nll=0.5835 | ece=0.1316 | pmean=0.5953 | pstd=0.1068
+
+  val branch AUC
+  aux_core_bbox_visual=0.5885 | aux_cw_node=0.7690 | aux_tl_node=0.6593 | aux_sidewalk_rel=0.4965
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 3  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.592 open=0.998 | tl_node: mean=0.471 open=0.270 | sidewalk_rel: mean=0.554 open=0.825
+
+epoch 4
+  train loss
+total=3.0576| main=0.5866| aux_core_bbox_visual=0.6811| aux_cw_node=0.6374| aux_sidewalk_rel=0.6632| aux_tl_node=0.6191
+  val loss
+total=3.0205| main=0.5870| aux_core_bbox_visual=0.6384| aux_cw_node=0.6326| aux_sidewalk_rel=0.6604| aux_tl_node=0.6278
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7327 | majority_acc=0.7119 | precision=0.8075 | recall=0.8202 | specificity=0.5167 | balanced_acc=0.6684 | f1=0.8138
+auc=0.7206 | ap=0.8015 | nll=0.5688 | ece=0.1462 | pmean=0.6074 | pstd=0.1364
+
+  val branch AUC
+  aux_core_bbox_visual=0.5849 | aux_cw_node=0.7627 | aux_tl_node=0.6648 | aux_sidewalk_rel=0.5100
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 4  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.601 open=0.997 | tl_node: mean=0.483 open=0.327 | sidewalk_rel: mean=0.559 open=0.835
+
+epoch 5
+  train loss
+total=2.9655| main=0.5642| aux_core_bbox_visual=0.6774| aux_cw_node=0.6291| aux_sidewalk_rel=0.6594| aux_tl_node=0.6047
+  val loss
+total=2.9551| main=0.5893| aux_core_bbox_visual=0.6370| aux_cw_node=0.6255| aux_sidewalk_rel=0.6578| aux_tl_node=0.6219
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7300 | majority_acc=0.7119 | precision=0.8148 | recall=0.8034 | specificity=0.5489 | balanced_acc=0.6761 | f1=0.8091
+auc=0.7228 | ap=0.7988 | nll=0.5549 | ece=0.1130 | pmean=0.6246 | pstd=0.1553
+
+  val branch AUC
+  aux_core_bbox_visual=0.5817 | aux_cw_node=0.7566 | aux_tl_node=0.6656 | aux_sidewalk_rel=0.5200
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 5  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.606 open=0.995 | tl_node: mean=0.493 open=0.347 | sidewalk_rel: mean=0.561 open=0.839
+
+epoch 6
+  train loss
+total=2.8842| main=0.5505| aux_core_bbox_visual=0.6789| aux_cw_node=0.6211| aux_sidewalk_rel=0.6556| aux_tl_node=0.5912
+  val loss
+total=2.8939| main=0.5940| aux_core_bbox_visual=0.6338| aux_cw_node=0.6189| aux_sidewalk_rel=0.6554| aux_tl_node=0.6184
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7320 | majority_acc=0.7119 | precision=0.8210 | recall=0.7974 | specificity=0.5703 | balanced_acc=0.6838 | f1=0.8090
+auc=0.7267 | ap=0.7994 | nll=0.5447 | ece=0.1056 | pmean=0.6395 | pstd=0.1692
+
+  val branch AUC
+  aux_core_bbox_visual=0.5851 | aux_cw_node=0.7546 | aux_tl_node=0.6661 | aux_sidewalk_rel=0.5446
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 6  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.610 open=0.993 | tl_node: mean=0.501 open=0.379 | sidewalk_rel: mean=0.562 open=0.841
+
+epoch 7
+  train loss
+total=2.8170| main=0.5482| aux_core_bbox_visual=0.6709| aux_cw_node=0.6139| aux_sidewalk_rel=0.6522| aux_tl_node=0.5795
+  val loss
+total=2.8412| main=0.6034| aux_core_bbox_visual=0.6331| aux_cw_node=0.6128| aux_sidewalk_rel=0.6532| aux_tl_node=0.6170
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7324 | majority_acc=0.7119 | precision=0.8247 | recall=0.7925 | specificity=0.5837 | balanced_acc=0.6881 | f1=0.8083
+auc=0.7248 | ap=0.7982 | nll=0.5414 | ece=0.1063 | pmean=0.6471 | pstd=0.1819
+
+  val branch AUC
+  aux_core_bbox_visual=0.5843 | aux_cw_node=0.7543 | aux_tl_node=0.6663 | aux_sidewalk_rel=0.5264
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 7  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.613 open=0.988 | tl_node: mean=0.512 open=0.494 | sidewalk_rel: mean=0.563 open=0.843
+
+epoch 8
+  train loss
+total=2.7439| main=0.5372| aux_core_bbox_visual=0.6640| aux_cw_node=0.6079| aux_sidewalk_rel=0.6488| aux_tl_node=0.5698
+  val loss
+total=2.7947| main=0.6165| aux_core_bbox_visual=0.6347| aux_cw_node=0.6077| aux_sidewalk_rel=0.6513| aux_tl_node=0.6173
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7293 | majority_acc=0.7119 | precision=0.8203 | recall=0.7936 | specificity=0.5703 | balanced_acc=0.6819 | f1=0.8067
+auc=0.7223 | ap=0.7952 | nll=0.5410 | ece=0.0947 | pmean=0.6557 | pstd=0.1900
+
+  val branch AUC
+  aux_core_bbox_visual=0.5752 | aux_cw_node=0.7538 | aux_tl_node=0.6664 | aux_sidewalk_rel=0.5284
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 8  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.615 open=0.987 | tl_node: mean=0.522 open=0.599 | sidewalk_rel: mean=0.563 open=0.843
+
+epoch 9
+  train loss
+total=2.6818| main=0.5338| aux_core_bbox_visual=0.6726| aux_cw_node=0.6026| aux_sidewalk_rel=0.6459| aux_tl_node=0.5613
+  val loss
+total=2.7425| main=0.6219| aux_core_bbox_visual=0.6326| aux_cw_node=0.6030| aux_sidewalk_rel=0.6496| aux_tl_node=0.6186
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7335 | majority_acc=0.7119 | precision=0.8243 | recall=0.7952 | specificity=0.5810 | balanced_acc=0.6881 | f1=0.8095
+auc=0.7222 | ap=0.7956 | nll=0.5390 | ece=0.0872 | pmean=0.6615 | pstd=0.1950
+
+  val branch AUC
+  aux_core_bbox_visual=0.5853 | aux_cw_node=0.7535 | aux_tl_node=0.6633 | aux_sidewalk_rel=0.5294
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 9  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.618 open=0.988 | tl_node: mean=0.531 open=0.651 | sidewalk_rel: mean=0.562 open=0.842
+[lr] epoch   9: ReduceLROnPlateau 1.000e-05 -> 5.000e-06 (takes effect from epoch 10)
+
+epoch 10
+  train loss
+total=2.6378| main=0.5334| aux_core_bbox_visual=0.6686| aux_cw_node=0.5989| aux_sidewalk_rel=0.6439| aux_tl_node=0.5559
+  val loss
+total=2.7188| main=0.6260| aux_core_bbox_visual=0.6327| aux_cw_node=0.6009| aux_sidewalk_rel=0.6489| aux_tl_node=0.6196
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7347 | majority_acc=0.7119 | precision=0.8253 | recall=0.7958 | specificity=0.5837 | balanced_acc=0.6897 | f1=0.8103
+auc=0.7211 | ap=0.7951 | nll=0.5396 | ece=0.0868 | pmean=0.6625 | pstd=0.1980
+
+  val branch AUC
+  aux_core_bbox_visual=0.5853 | aux_cw_node=0.7534 | aux_tl_node=0.6633 | aux_sidewalk_rel=0.5298
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 10  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.619 open=0.989 | tl_node: mean=0.534 open=0.669 | sidewalk_rel: mean=0.563 open=0.844
+
+epoch 11
+  train loss
+total=2.6033| main=0.5263| aux_core_bbox_visual=0.6712| aux_cw_node=0.5969| aux_sidewalk_rel=0.6427| aux_tl_node=0.5528
+  val loss
+total=2.6930| main=0.6274| aux_core_bbox_visual=0.6317| aux_cw_node=0.5990| aux_sidewalk_rel=0.6482| aux_tl_node=0.6207
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7378 | majority_acc=0.7119 | precision=0.8309 | recall=0.7931 | specificity=0.6011 | balanced_acc=0.6971 | f1=0.8115
+auc=0.7208 | ap=0.7953 | nll=0.5393 | ece=0.0876 | pmean=0.6625 | pstd=0.2007
+
+  val branch AUC
+  aux_core_bbox_visual=0.5932 | aux_cw_node=0.7533 | aux_tl_node=0.6635 | aux_sidewalk_rel=0.5304
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 11  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.620 open=0.987 | tl_node: mean=0.538 open=0.688 | sidewalk_rel: mean=0.564 open=0.847
+
+epoch 12
+  train loss
+total=2.5763| main=0.5265| aux_core_bbox_visual=0.6703| aux_cw_node=0.5949| aux_sidewalk_rel=0.6415| aux_tl_node=0.5500
+  val loss
+total=2.6703| main=0.6313| aux_core_bbox_visual=0.6322| aux_cw_node=0.5971| aux_sidewalk_rel=0.6476| aux_tl_node=0.6218
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7385 | majority_acc=0.7119 | precision=0.8322 | recall=0.7925 | specificity=0.6051 | balanced_acc=0.6988 | f1=0.8119
+auc=0.7205 | ap=0.7952 | nll=0.5396 | ece=0.0862 | pmean=0.6643 | pstd=0.2029
+
+  val branch AUC
+  aux_core_bbox_visual=0.5947 | aux_cw_node=0.7533 | aux_tl_node=0.6636 | aux_sidewalk_rel=0.5309
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 12  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.621 open=0.987 | tl_node: mean=0.542 open=0.707 | sidewalk_rel: mean=0.564 open=0.847
+[lr] epoch  12: ReduceLROnPlateau 5.000e-06 -> 2.500e-06 (takes effect from epoch 13)
+
+epoch 13
+  train loss
+total=2.5513| main=0.5219| aux_core_bbox_visual=0.6615| aux_cw_node=0.5935| aux_sidewalk_rel=0.6407| aux_tl_node=0.5481
+  val loss
+total=2.6591| main=0.6330| aux_core_bbox_visual=0.6317| aux_cw_node=0.5962| aux_sidewalk_rel=0.6473| aux_tl_node=0.6223
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7378 | majority_acc=0.7119 | precision=0.8313 | recall=0.7925 | specificity=0.6024 | balanced_acc=0.6975 | f1=0.8114
+auc=0.7200 | ap=0.7950 | nll=0.5397 | ece=0.0886 | pmean=0.6654 | pstd=0.2035
+
+  val branch AUC
+  aux_core_bbox_visual=0.5965 | aux_cw_node=0.7533 | aux_tl_node=0.6637 | aux_sidewalk_rel=0.5310
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 13  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.621 open=0.987 | tl_node: mean=0.543 open=0.712 | sidewalk_rel: mean=0.564 open=0.847
+
+epoch 14
+  train loss
+total=2.5401| main=0.5236| aux_core_bbox_visual=0.6653| aux_cw_node=0.5926| aux_sidewalk_rel=0.6401| aux_tl_node=0.5470
+  val loss
+total=2.6487| main=0.6356| aux_core_bbox_visual=0.6318| aux_cw_node=0.5954| aux_sidewalk_rel=0.6470| aux_tl_node=0.6229
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7374 | majority_acc=0.7119 | precision=0.8300 | recall=0.7936 | specificity=0.5984 | balanced_acc=0.6960 | f1=0.8114
+auc=0.7194 | ap=0.7944 | nll=0.5402 | ece=0.0885 | pmean=0.6663 | pstd=0.2045
+
+  val branch AUC
+  aux_core_bbox_visual=0.5965 | aux_cw_node=0.7533 | aux_tl_node=0.6638 | aux_sidewalk_rel=0.5311
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 14  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.622 open=0.986 | tl_node: mean=0.545 open=0.725 | sidewalk_rel: mean=0.564 open=0.847
+
+epoch 15
+  train loss
+total=2.5297| main=0.5258| aux_core_bbox_visual=0.6727| aux_cw_node=0.5917| aux_sidewalk_rel=0.6397| aux_tl_node=0.5460
+  val loss
+total=2.6370| main=0.6366| aux_core_bbox_visual=0.6315| aux_cw_node=0.5945| aux_sidewalk_rel=0.6467| aux_tl_node=0.6235
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7378 | majority_acc=0.7119 | precision=0.8301 | recall=0.7941 | specificity=0.5984 | balanced_acc=0.6963 | f1=0.8117
+auc=0.7196 | ap=0.7948 | nll=0.5400 | ece=0.0855 | pmean=0.6671 | pstd=0.2052
+
+  val branch AUC
+  aux_core_bbox_visual=0.5979 | aux_cw_node=0.7533 | aux_tl_node=0.6639 | aux_sidewalk_rel=0.5312
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 15  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.622 open=0.986 | tl_node: mean=0.546 open=0.730 | sidewalk_rel: mean=0.564 open=0.848
+[lr] epoch  15: ReduceLROnPlateau 2.500e-06 -> 1.250e-06 (takes effect from epoch 16)
+
+epoch 16
+  train loss
+total=2.5178| main=0.5235| aux_core_bbox_visual=0.6713| aux_cw_node=0.5910| aux_sidewalk_rel=0.6393| aux_tl_node=0.5452
+  val loss
+total=2.6317| main=0.6375| aux_core_bbox_visual=0.6314| aux_cw_node=0.5941| aux_sidewalk_rel=0.6466| aux_tl_node=0.6238
+(train/test full metrics off)
+
+  val metrics
+accuracy=0.7385 | majority_acc=0.7119 | precision=0.8299 | recall=0.7958 | specificity=0.5971 | balanced_acc=0.6964 | f1=0.8125
+auc=0.7191 | ap=0.7944 | nll=0.5402 | ece=0.0861 | pmean=0.6677 | pstd=0.2052
+
+  val branch AUC
+  aux_core_bbox_visual=0.5989 | aux_cw_node=0.7533 | aux_tl_node=0.6639 | aux_sidewalk_rel=0.5313
+  [branch tag] aux_cw_node=strong | aux_sidewalk_rel~chance
+epoch 16  residual gates
+  core_bbox_visual: weight=1.000 | cw_node: mean=0.622 open=0.986 | tl_node: mean=0.547 open=0.730 | sidewalk_rel: mean=0.564 open=0.849
+
+[best] epoch 6  val_auc=0.7267  (mode=max)
+Wrote history to D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\history.pkl
+encoder seq length: 15
+L2 reg term now: 1.830399990081787
+decoder seq length: 15
+model input shapes: [TensorShape([None, 15, 7, 7, 512]), TensorShape([None, 15, 22])]
+Model + configs saved to: D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit
+[note] per-epoch metrics below use seq_overlap_rate=0.5 (training overlap) -- NOT comparable to the overlap=1 final evaluation numbers below.
+
+LOSSES (Keras history.pkl). Each row is one head. Columns are epochs.
+  epochs 1-8
+                                      1         2         3         4         5         6         7         8
+loss                             3.3923    3.2631    3.1523    3.0576    2.9655    2.8842    2.8170    2.7439
+decoder_dense_loss               0.6990    0.6465    0.6096    0.5866    0.5642    0.5505    0.5482    0.5372
+aux_core_bbox_visual_loss        0.6855    0.6771    0.6758    0.6811    0.6774    0.6789    0.6709    0.6640
+aux_cw_node_loss                 0.6619    0.6535    0.6454    0.6374    0.6291    0.6211    0.6139    0.6079
+aux_tl_node_loss                 0.6594    0.6465    0.6329    0.6191    0.6047    0.5912    0.5795    0.5698
+aux_sidewalk_rel_loss            0.6744    0.6708    0.6669    0.6632    0.6594    0.6556    0.6522    0.6488
+val_loss                         3.2797    3.1742    3.0908    3.0205    2.9551    2.8939    2.8412    2.7947
+val_decoder_dense_loss           0.6290    0.5985    0.5870    0.5870    0.5893    0.5940    0.6034    0.6165
+val_aux_core_bbox_visual_loss    0.6343    0.6330    0.6368    0.6384    0.6370    0.6338    0.6331    0.6347
+val_aux_cw_node_loss             0.6528    0.6462    0.6396    0.6326    0.6255    0.6189    0.6128    0.6077
+val_aux_tl_node_loss             0.6541    0.6445    0.6357    0.6278    0.6219    0.6184    0.6170    0.6173
+val_aux_sidewalk_rel_loss        0.6685    0.6657    0.6631    0.6604    0.6578    0.6554    0.6532    0.6513
+
+  epochs 9-16
+                                      9        10        11        12        13        14        15        16
+loss                             2.6818    2.6378    2.6033    2.5763    2.5513    2.5401    2.5297    2.5178
+decoder_dense_loss               0.5338    0.5334    0.5263    0.5265    0.5219    0.5236    0.5258    0.5235
+aux_core_bbox_visual_loss        0.6726    0.6686    0.6712    0.6703    0.6615    0.6653    0.6727    0.6713
+aux_cw_node_loss                 0.6026    0.5989    0.5969    0.5949    0.5935    0.5926    0.5917    0.5910
+aux_tl_node_loss                 0.5613    0.5559    0.5528    0.5500    0.5481    0.5470    0.5460    0.5452
+aux_sidewalk_rel_loss            0.6459    0.6439    0.6427    0.6415    0.6407    0.6401    0.6397    0.6393
+val_loss                         2.7425    2.7188    2.6930    2.6703    2.6591    2.6487    2.6370    2.6317
+val_decoder_dense_loss           0.6219    0.6260    0.6274    0.6313    0.6330    0.6356    0.6366    0.6375
+val_aux_core_bbox_visual_loss    0.6326    0.6327    0.6317    0.6322    0.6317    0.6318    0.6315    0.6314
+val_aux_cw_node_loss             0.6030    0.6009    0.5990    0.5971    0.5962    0.5954    0.5945    0.5941
+val_aux_tl_node_loss             0.6186    0.6196    0.6207    0.6218    0.6223    0.6229    0.6235    0.6238
+val_aux_sidewalk_rel_loss        0.6496    0.6489    0.6482    0.6476    0.6473    0.6470    0.6467    0.6466
+
+
+OTHER history.pkl columns.
+  epochs 1-8
+                                   1         2         3         4         5         6         7         8
+decoder_dense_accuracy        0.5850    0.6415    0.6860    0.7038    0.7273    0.7337    0.7361    0.7445
+val_decoder_dense_accuracy    0.6961    0.7300    0.7397    0.7327    0.7300    0.7320    0.7324    0.7293
+val_nll                       0.6347    0.6035    0.5835    0.5688    0.5549    0.5447    0.5414    0.5410
+val_auc                       0.5888    0.6990    0.7173    0.7206    0.7228    0.7267    0.7248    0.7223
+lr                                --        --        --        --        --        --        --        --
+
+  epochs 9-16
+                                   9        10        11        12        13        14        15        16
+decoder_dense_accuracy        0.7447    0.7360    0.7451    0.7418    0.7488    0.7475    0.7442    0.7419
+val_decoder_dense_accuracy    0.7335    0.7347    0.7378    0.7385    0.7378    0.7374    0.7378    0.7385
+val_nll                       0.5390    0.5396    0.5393    0.5396    0.5397    0.5402    0.5400    0.5402
+val_auc                       0.7222    0.7211    0.7208    0.7205    0.7200    0.7194    0.7196    0.7191
+lr                                --        --        --        --        --        --        --        --
+
+
+[usefulness] best epoch 6  val_auc=0.7267
+[usefulness] aux AUC is the branch head alone. Gate open is the fraction of val windows with sigmoid > 0.5. Neither is the fused model AUC.
+branch                  aux_auc  gate_open     gap  verdict
+[usefulness] gap is max |mean_pos-mean_neg| on TRAIN before z-score. Units differ across features. It is not AUC.
+aux_cw_node              0.7546      0.993   0.523  USED (oracle presence; specificity risk)
+aux_tl_node              0.6661      0.379   0.466  USED (oracle presence; specificity risk)
+aux_core_bbox_visual     0.5851      1.000  13.603  CORE BASE (always added; aux head is not the fused model)
+aux_sidewalk_rel         0.5446      0.841   0.159  NOISE (near chance, gate open)
+[usefulness] IGNORED or NOISE branches can be dropped next run. UNUSED means the head saw the label but the gate did not pass it. NOISE still adds its residual. CORE BASE is the residual base, not a failed gate.
+[final_eval] best checkpoint on ['val']. Other splits are not run.
+
+>>> Full per-split evaluation (train, val, test)
+    Re-runs the BEST checkpoint over each split at overlap=1, saving predictions + full metrics to disk. This is the authoritative number for the run, not the per-epoch numbers printed during training.
+
+>>> Final evaluation on the 'val' split
+    Reloads the BEST saved checkpoint (not necessarily the last training epoch) and runs it once over every window of this split. Default overlap is 1. Pass overlap_override=0.5 to match the training windows. Neither sentence is the paper's protocol by itself. -- independent of the lighter per-epoch metrics printed during training, which used a different overlap and the in-progress (not necessarily best) weights.
+    Model loaded: 2,071,044 params
+Wrote predictions to D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\ped_intents_val.pkl
+[note] 'val' below uses overlap=1, not seq_overlap_rate=0.5 used during training. Neither overlap is, by itself, the paper's protocol. Expect different sample counts than the per-epoch table above.
+[val] metrics at threshold=0.5 -- accuracy: 0.7314  F1: 0.8084
+[val] full metrics (threshold=0.50) saved to: D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_val.json
+  accuracy: 0.7313884992987377
+  majority_acc: 0.7109116409537167
+  precision: 0.8200714517700552
+  recall: 0.7970328282828283
+  specificity: 0.5699592470405589
+  balanced_acc: 0.6834960376616936
+  f1: 0.8083880262526012
+  roc_auc: 0.7283358476208819
+  pr_auc: 0.7999906225374218
+  nll: 0.543680129687986
+  ece: 0.10495858777288301
+  brier_score: 0.1787404706377139
+  confusion_matrix: [[2937, 2216], [2572, 10100]]
+  n_test_samples: 17825
+  positive_rate_gt: 0.7109116409537167
+  threshold_used: 0.5
+
+>>> Threshold calibration
+    Sweeps decision thresholds 0.05-0.95 and picks the one that maximizes F1 -- using VAL labels ONLY, never test -- since picking a threshold on test would leak test information into the reported numbers.
+[calibration] best threshold on val = 0.44 (val f1 = 0.8431)
+
+>>> Recomputing all splits at the calibrated threshold
+    Applies the val-selected threshold to predictions already saved above -- no re-inference, just re-thresholding the same probabilities, so this step is fast.
+[val] CALIBRATED metrics (threshold=0.44) saved to: D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_val_calibrated.json
+  accuracy: 0.756914446002805
+  majority_acc: 0.7109116409537167
+  precision: 0.7789149775904742
+  recall: 0.9188762626262627
+  specificity: 0.3586260430817
+  balanced_acc: 0.6387511528539813
+  f1: 0.8431266065674667
+  roc_auc: 0.7283358476208819
+  pr_auc: 0.7999906225374218
+  nll: 0.543680129687986
+  ece: 0.10495858777288301
+  brier_score: 0.1787404706377139
+  confusion_matrix: [[1848, 3305], [1028, 11644]]
+  n_test_samples: 17825
+  positive_rate_gt: 0.7109116409537167
+  threshold_used: 0.44000000000000006
+[plot_metrics] saved -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_plots\loss_curve.png
+[plot_metrics] saved -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_plots\epoch_curves.png
+[plot_metrics] WARNING -- missing (split, key) pairs, not drawn: [('train', 'accuracy'), ('test', 'accuracy'), ('train', 'precision'), ('test', 'precision'), ('train', 'recall'), ('test', 'recall'), ('train', 'f1'), ('test', 'f1'), ('train', 'roc_auc'), ('test', 'roc_auc'), ('train', 'pr_auc'), ('test', 'pr_auc'), ('train', 'nll'), ('test', 'nll'), ('train', 'ece'), ('test', 'ece')]
+[plot_metrics] saved -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_plots\metrics_comparison_thresh05.png
+[plot_metrics] WARNING -- missing (split, key) pairs, not drawn: [('train', 'accuracy'), ('test', 'accuracy'), ('train', 'precision'), ('test', 'precision'), ('train', 'recall'), ('test', 'recall'), ('train', 'f1'), ('test', 'f1'), ('train', 'roc_auc'), ('test', 'roc_auc'), ('train', 'pr_auc'), ('test', 'pr_auc'), ('train', 'nll'), ('test', 'nll'), ('train', 'ece'), ('test', 'ece')]
+[plot_metrics] saved -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_plots\metrics_comparison_calibrated.png
+[plot_metrics] WARNING -- missing (split, key) pairs, not drawn: [('train', 'accuracy'), ('test', 'accuracy'), ('train', 'precision'), ('test', 'precision'), ('train', 'recall'), ('test', 'recall'), ('train', 'f1'), ('test', 'f1'), ('train', 'roc_auc'), ('test', 'roc_auc'), ('train', 'pr_auc'), ('test', 'pr_auc'), ('train', 'nll'), ('test', 'nll'), ('train', 'ece'), ('test', 'ece')]
+[plot_metrics] saved -> D:\PIE codes\PIE_dataset\experiments\tensorflow\branchattn_temporal\sw_cwtl_sw2_gated_add_BAttnT5_bin_defaultSplit\metrics_plots\metrics_comparison_calibrated.png
+[plot] comparison drawn only for selected splits: ['val']. Loss and epoch curves still use history.
+
+======================================================================
+SUMMARY (threshold=0.5)
+overlap=1. Not comparable to per-epoch numbers (seq_overlap_rate=0.5).
+======================================================================
+            metric         val
+          accuracy      0.7314
+      majority_acc      0.7109
+         precision      0.8201
+            recall      0.7970
+       specificity      0.5700
+      balanced_acc      0.6835
+                f1      0.8084
+           roc_auc      0.7283
+            pr_auc      0.8000
+               nll      0.5437
+               ece      0.1050
+       brier_score      0.1787
+  positive_rate_gt      0.7109
+    threshold_used      0.5000
+
+======================================================================
+SUMMARY (calibrated threshold=0.44)
+Threshold chosen on val only, then applied to the selected splits.
+======================================================================
+            metric         val
+          accuracy      0.7569
+      majority_acc      0.7109
+         precision      0.7789
+            recall      0.9189
+       specificity      0.3586
+      balanced_acc      0.6388
+                f1      0.8431
+           roc_auc      0.7283
+            pr_auc      0.8000
+               nll      0.5437
+               ece      0.1050
+       brier_score      0.1787
+  positive_rate_gt      0.7109
+    threshold_used      0.4400
+[threshold] train positive rate by track = 0.7267
+[threshold] decision_threshold=0.5 is already the table above.

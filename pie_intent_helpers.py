@@ -78,13 +78,19 @@ def compute_full_metrics(y_true, y_prob, save_path=None, threshold=0.5):
     tn, fp, fn, tp = cm.ravel()
     specificity = float(tn / (tn + fp)) if (tn + fp) else 0.0
     balanced_acc = 0.5 * (float(recall) + specificity)
+    precision_0 = float(tn / (tn + fn)) if (tn + fn) else 0.0
+    f1_0 = (2.0 * precision_0 * specificity / (precision_0 + specificity)
+            if (precision_0 + specificity) else 0.0)
+    bf1 = 0.5 * (f1_0 + float(f1))
+    mcc_den = float((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
+    mcc = float((tp * tn - fp * fn) / np.sqrt(mcc_den)) if mcc_den else 0.0
     brier_score = float(np.mean((y_prob - y_true) ** 2))
 
     metrics = {
         'accuracy': float(accuracy), 'majority_acc': float(majority_acc),
         'precision': float(precision), 'recall': float(recall),
         'specificity': specificity, 'balanced_acc': balanced_acc,
-        'f1': float(f1),
+        'f1': float(f1), 'f1_0': float(f1_0), 'bf1': float(bf1), 'mcc': float(mcc),
         'roc_auc': float(roc_auc), 'pr_auc': float(pr_auc),
         'nll': float(nll), 'ece': float(ece), 'brier_score': brier_score,
         'confusion_matrix': cm.tolist(), 'n_test_samples': int(n),

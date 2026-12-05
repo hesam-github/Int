@@ -1172,6 +1172,9 @@ class PIEIntent(object):
                             ("specificity", m["specificity"]),
                             ("balanced_acc", m["balanced_acc"]),
                             ("f1", m["f1"]),
+                            ("f1_0", m["f1_0"]),
+                            ("bf1", m["bf1"]),
+                            ("mcc", m["mcc"]),
                         ]
                         row2 = [
                             ("auc", m["roc_auc"]),
