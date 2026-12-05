@@ -478,9 +478,10 @@ class PIEIntent(object):
         x[..., 3] = np.log(w) / 5.0
         return x
 
-    def get_train_val_data(self, data, data_type, seq_length, overlap, fit_extra_norm=False):
+    def get_train_val_data(self, data, data_type, seq_length, overlap, fit_extra_norm=False, keep_tail=None):
         """Builds windowed encoder/decoder/output arrays. VGG16 is loaded only when use_visual."""
-        tracks, images, bboxes, ped_ids = get_tracks(data, data_type, seq_length, overlap)
+        tracks, images, bboxes, ped_ids = get_tracks(
+            data, data_type, seq_length, overlap, keep_tail=keep_tail)
 
         encoder_input = concat_data(tracks, data_type['encoder_input_type'])
         decoder_input = concat_data(tracks, data_type['decoder_input_type'])
@@ -527,14 +528,15 @@ class PIEIntent(object):
             packed['flow'] = ensure_flow_volume(images, ped_ids, self.flow_root, cache)
         return packed
 
-    def get_test_data(self, data, train_params, seq_length, overlap, data_subset='test'):
+    def get_test_data(self, data, train_params, seq_length, overlap, data_subset='test', keep_tail=None):
         """Builds windowed test data and runs load_images_and_process to
         produce the encoder feature array for a given real split
         ('train'/'val'/'test', via data_subset)."""
         tracks, images, bboxes, ped_ids = get_tracks(data,
                                                     train_params['data_type'],
                                                     seq_length,
-                                                    overlap)
+                                                    overlap,
+                                                    keep_tail=keep_tail)
 
         encoder_input = concat_data(tracks, train_params['data_type']['encoder_input_type'])
         decoder_input = concat_data(tracks, train_params['data_type']['decoder_input_type'])
@@ -793,12 +795,16 @@ class PIEIntent(object):
                 self._head_activation = "sigmoid"
             self._model_type = 'convlstm_encdec'
             seq_length = data_opts['max_size_observe']
+            span = int(data_opts.get('sample_span') or seq_length)
+            tail = seq_length if span != seq_length else None
             train_overlap = float(data_opts['seq_overlap_rate'])
             val_overlap = float(data_opts.get('val_overlap_rate', train_overlap))
             test_overlap = float(data_opts.get('test_overlap_rate', train_overlap))
-            train_d = self.get_train_val_data(data_train, data_type, seq_length, train_overlap,
-                                              fit_extra_norm=True)
-            val_d = self.get_train_val_data(data_val, data_type, seq_length, val_overlap)
+            stride = span if train_overlap == 0 else max(1, int((1 - train_overlap) * span))
+            print('[windows] sample_span=%s keep_tail=%s stride=%s' % (span, tail or span, stride))
+            train_d = self.get_train_val_data(data_train, data_type, span, train_overlap,
+                                              fit_extra_norm=True, keep_tail=tail)
+            val_d = self.get_train_val_data(data_val, data_type, span, val_overlap, keep_tail=tail)
             self._encoder_seq_length = train_d['decoder_input'].shape[1]
             self._decoder_seq_length = train_d['decoder_input'].shape[1]
             self._sequence_length = self._encoder_seq_length
@@ -810,7 +816,7 @@ class PIEIntent(object):
 
             test_d = None
             if data_test is not None:
-                test_d = self.get_train_val_data(data_test, data_type, seq_length, test_overlap)
+                test_d = self.get_train_val_data(data_test, data_type, span, test_overlap, keep_tail=tail)
                 test_d['output'] = test_d['output'][:, 0]
 
             n_test = 0 if test_d is None else len(test_d['output'])
@@ -1468,7 +1474,12 @@ class PIEIntent(object):
         test_model.summary()
 
         overlap = overlap_override if overlap_override is not None else 1
-        print(f"[test_chunk] using overlap={overlap} "
+        span = self._sequence_length
+        tail = None
+        if isinstance(data_opts, dict) and data_opts.get('sample_span'):
+            span = int(data_opts['sample_span'])
+            tail = int(self._sequence_length)
+        print(f"[test_chunk] using overlap={overlap} span={span} keep_tail={tail or span} "
             f"({'override' if overlap_override is not None else 'default'})")
 
         num_samples = len(data_test['image'])
@@ -1520,14 +1531,16 @@ class PIEIntent(object):
             }
             test_data_chunk, test_target_data_chunk = self.get_test_data(data_test_chunk,
                                                                         train_params,
-                                                                        self._sequence_length,
+                                                                        span,
                                                                         overlap,
-                                                                        data_subset=data_subset)
+                                                                        data_subset=data_subset,
+                                                                        keep_tail=tail)
 
             tracks, images_chunk, bboxes_chunk, ped_ids_chunk = get_tracks(data_test_chunk,
                                                                             train_params['data_type'],
-                                                                            self._sequence_length,
-                                                                            overlap)
+                                                                            span,
+                                                                            overlap,
+                                                                            keep_tail=tail)
 
             with tf.device('/CPU:0'):
                 predict_inputs = {

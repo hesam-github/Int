@@ -404,8 +404,10 @@ def interactive_pick_sampling_protocol(task):
     else:
         print('  [0] own -- DATA_OPTS unchanged. Final eval stays overlap=1.')
         print('  [1] clipcross -- PIE column, including the methods they retrained.')
-        print('      obs=60, overlap=0.3, stride=42. Their test: 807 + 1975 = 2782.')
-        print('      Your features stay. Put your metrics beside that column.')
+        print('      A 2s sequence (60 frames) with 0.6s overlap, stride 42.')
+        print('      The network reads the last 0.5s (15 frames), not all 60.')
+        print('      The supplement prints both 807+1975 and 414+1386. This run prints its own count.')
+        print('      Your features stay. Put your metrics beside that column only if the count matches.')
         print('  [2] scene_stgcn -- obs=15, train overlap=0.5, val/test overlap=0.')
         print('      Same hard-coded overlaps as their pie_intent_graph.py.')
         print('      Your features stay. Put your binary metrics beside their table.')
@@ -436,17 +438,18 @@ def apply_sampling_protocol(data_opts, opts):
             print('[protocol] own binary. DATA_OPTS kept. Final eval stays overlap=1.')
         return
     if name == 'clipcross':
-        data_opts['max_size_observe'] = 60
+        data_opts['max_size_observe'] = 15
         data_opts['min_track_size'] = 60
+        data_opts['sample_span'] = 60
         data_opts['seq_overlap_rate'] = 0.3
         data_opts['val_overlap_rate'] = 0.3
         data_opts['test_overlap_rate'] = 0.3
         data_opts['fstride'] = 1
-        print('[protocol] ClipCross sampling: obs=60, overlap=0.3 on train, val and test.')
-        print('[protocol] Their network reads 15 frames of each 2s sequence. This run feeds all 60.')
-        print('[protocol] target test = 807 non-cross + 1975 cross. Your features stay.')
-        print('[protocol] set05/set06 stay in val, so train need not be 2694.')
-        print('[protocol] obs=60 is 4x the VGG sequence. Lower batch_size if memory runs out.')
+        print('[protocol] ClipCross: sample span=60, overlap=0.3, stride=42.')
+        print('[protocol] The network reads the last 15 frames of each span.')
+        print('[protocol] Supplement section 4 says test 807+1975. Section 5 says 414+1386.')
+        print('[protocol] This run prints the count it built and does not choose one of those two.')
+        print('[protocol] Your features stay.')
         return
     if name == 'scene_stgcn':
         data_opts['max_size_observe'] = 15
@@ -471,6 +474,7 @@ def apply_sampling_protocol(data_opts, opts):
         data_opts['fstride'] = 1
         print('[protocol] Diving Deeper intention sampling: obs=15, overlap=0.3 everywhere.')
         print('[protocol] targets train/val/test = 8213/2299/6472. Your features stay.')
+        return
     if name == 'pie2019':
         data_opts['max_size_observe'] = 15
         data_opts['min_track_size'] = 15

@@ -75,13 +75,19 @@ except ImportError:
 
 from utils import squarify, update_progress, PIE_IMG_WIDTH, PIE_IMG_HEIGHT
 
-def get_tracks(dataset, data_type, seq_length, overlap):
+def get_tracks(dataset, data_type, seq_length, overlap, keep_tail=None):
     """Window tracks for every requested feature, not only bbox.
 
     Each frame step is forced to a 1-D vector, so a scalar occlusion and a
     4-number bbox can be concatenated on the feature axis.
+    seq_length is the sampling window. keep_tail, when set, is the suffix
+    of that window which the network actually receives.
     """
-    overlap_stride = seq_length if overlap == 0 else int((1 - overlap) * seq_length)
+    span = int(seq_length)
+    tail = span if keep_tail is None else int(keep_tail)
+    if tail < 1 or tail > span:
+        raise ValueError('keep_tail must be inside the sampling window, got %s of %s' % (tail, span))
+    overlap_stride = span if overlap == 0 else int((1 - overlap) * span)
     overlap_stride = 1 if overlap_stride < 1 else overlap_stride
 
     wanted = []
@@ -103,28 +109,28 @@ def get_tracks(dataset, data_type, seq_length, overlap):
     for k in list(d.keys()):
         tracks = []
         for track in d[k]:
-            for i in range(0, len(track) - seq_length + 1, overlap_stride):
+            for i in range(0, len(track) - span + 1, overlap_stride):
                 window = [np.asarray(step, dtype=np.float32).reshape(-1)
-                          for step in track[i:i + seq_length]]
+                          for step in track[i + span - tail:i + span]]
                 tracks.append(window)
         d[k] = tracks
 
     pid = []
     for p in ped_ids:
-        pid.extend([p[i:i + seq_length]
-                    for i in range(0, len(p) - seq_length + 1, overlap_stride)])
+        pid.extend([p[i + span - tail:i + span]
+                    for i in range(0, len(p) - span + 1, overlap_stride)])
     ped_ids = pid
 
     im = []
     for img in images:
-        im.extend([img[i:i + seq_length]
-                   for i in range(0, len(img) - seq_length + 1, overlap_stride)])
+        im.extend([img[i + span - tail:i + span]
+                   for i in range(0, len(img) - span + 1, overlap_stride)])
     images = im
 
     bb = []
     for bbox in bboxes:
-        bb.extend([bbox[i:i + seq_length]
-                   for i in range(0, len(bbox) - seq_length + 1, overlap_stride)])
+        bb.extend([bbox[i + span - tail:i + span]
+                   for i in range(0, len(bbox) - span + 1, overlap_stride)])
     bboxes = bb
     return d, images, bboxes, ped_ids
 
