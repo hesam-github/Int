@@ -319,6 +319,144 @@ def choose_nodes(totals):
         raise SystemExit('each index must be 1..%d' % len(PAPER_NODES))
     return tuple(PAPER_NODES[i - 1][0] for i in dict.fromkeys(idxs))
 
+def _clip01(value):
+    if value < 0.0:
+        return 0.0
+    if value > 1.0:
+        return 1.0
+    return value
+
+
+def _count_kind(objects, kind, frame, ped_box, ped_id):
+    total = 0
+    for obj in objects:
+        parsed = _frame_kind(obj, frame, kind)
+        if parsed is None:
+            continue
+        rect = parsed[0]
+        if kind == 'pedestrian' and (
+                _same_id(obj['id'], ped_id) or _iou(rect, ped_box) > 0.5):
+            continue
+        total += 1
+    return total
+
+
+def _same_frame_number(series, track_i, frame_i):
+    if series is None or track_i >= len(series):
+        return None
+    row = np.asarray(series[track_i][frame_i], dtype=np.float32).ravel()
+    if row.size == 0 or not np.isfinite(row[0]):
+        return None
+    return float(row[0])
+
+
+def attach_agent_relations(sequence, index):
+    """One fixed relation vector per frame. Does not edit cw_node or tl_node.
+
+    Closest current-frame box only, plus how many boxes of that class are
+    visible. Closing speed is previous distance minus current distance on
+    this track. The first frame and a disappearing object contribute 0.
+    Ego has no bbox in PIE: OBD speed and yaw rate of the same frame.
+    """
+    names = (
+        'pd_present', 'pd_dist', 'pd_closing', 'pd_count',
+        'vh_present', 'vh_dist', 'vh_closing', 'vh_count',
+        'cw_present', 'cw_dist', 'cw_closing',
+        'tl_present', 'tl_dist', 'tl_closing', 'tl_red', 'tl_green',
+        'sg_present', 'sg_dist', 'sg_closing',
+        'st_present', 'st_dist', 'st_closing',
+        'ego_speed', 'ego_yaw_rate',
+    )
+    kinds = (
+        ('pedestrian', True),
+        ('vehicle', True),
+        ('crosswalk', False),
+        ('sign', False),
+        ('station', False),
+    )
+    images = sequence['image']
+    boxes = sequence['bbox']
+    speeds = sequence.get('obd_speed')
+    yrps = sequence.get('yrp')
+    built = []
+    present = {kind: 0 for kind, _counted in kinds}
+    present['traffic_light'] = 0
+    n_frames = 0
+    n_speed = 0
+    for track_i, (track_images, track_boxes) in enumerate(zip(images, boxes)):
+        ped_id = _ped_id(sequence, track_i)
+        rows = []
+        prev_dist = {}
+        prev_yaw = None
+        for frame_i, (image_path, ped_box) in enumerate(zip(track_images, track_boxes)):
+            set_id, vid, frame = _ids_from_image(image_path)
+            video = index.get((set_id, vid))
+            objects = [] if video is None else video['objects']
+            width = 1920.0 if video is None else video['width']
+            height = 1080.0 if video is None else video['height']
+            ped_box = [float(v) for v in ped_box]
+            row = []
+            for kind, counted in kinds:
+                hit = _closest(objects, kind, frame, ped_box, ped_id)
+                dist = 0.0
+                if hit is not None:
+                    geom = _pack(hit, ped_box, width, height, False)
+                    dist = float(np.hypot(geom[1], geom[2]))
+                    present[kind] += 1
+                closing = 0.0
+                if hit is not None and kind in prev_dist:
+                    closing = prev_dist[kind] - dist
+                prev_dist[kind] = dist if hit is not None else None
+                row.extend([1.0 if hit is not None else 0.0, dist, closing])
+                if counted:
+                    row.append(min(_count_kind(objects, kind, frame, ped_box, ped_id), 5) / 5.0)
+            tl_hit = _closest(objects, 'traffic_light', frame, ped_box, ped_id)
+            tl_dist = 0.0
+            red = 0.0
+            green = 0.0
+            if tl_hit is not None:
+                geom = _pack(tl_hit, ped_box, width, height, False)
+                tl_dist = float(np.hypot(geom[1], geom[2]))
+                state_id = STATE_TO_ID.get(tl_hit[2] or '__undefined__', 0)
+                red = 1.0 if state_id == 1 else 0.0
+                green = 1.0 if state_id == 3 else 0.0
+                present['traffic_light'] += 1
+            tl_closing = 0.0
+            if tl_hit is not None and 'traffic_light' in prev_dist:
+                tl_closing = prev_dist['traffic_light'] - tl_dist
+            prev_dist['traffic_light'] = tl_dist if tl_hit is not None else None
+            row.extend([1.0 if tl_hit is not None else 0.0, tl_dist, tl_closing, red, green])
+            speed = _same_frame_number(speeds, track_i, frame_i)
+            yaw = _same_frame_number(yrps, track_i, frame_i)
+            ego_speed = 0.0 if speed is None else _clip01(speed / 40.0)
+            yaw_rate = 0.0
+            if yaw is not None and prev_yaw is not None:
+                delta = yaw - prev_yaw
+                if delta > 180.0:
+                    delta -= 360.0
+                if delta < -180.0:
+                    delta += 360.0
+                yaw_rate = max(-1.0, min(1.0, delta / 5.0))
+            if speed is not None:
+                n_speed += 1
+            prev_yaw = yaw
+            row.extend([ego_speed, yaw_rate])
+            rows.append(row)
+            n_frames += 1
+        built.append(np.asarray(rows, dtype=np.float32))
+    sequence['agent_rel'] = built
+    width = int(built[0].shape[-1]) if built else 0
+    print('[agent_rel] width=%d. Not an object crop and not an ST-graph.' % width)
+    print('[agent_rel] cw_node and tl_node were not edited.')
+    print('[agent_rel] Scene-STGCN Table II: all six classes scored below traffic-light + crosswalk.')
+    print('[agent_rel] Select this key alone before adding it to cw_node and tl_node.')
+    print('[agent_rel] columns: %s' % ', '.join(names))
+    for kind in ('pedestrian', 'vehicle', 'crosswalk', 'traffic_light', 'sign', 'station'):
+        print('[agent_rel] %-14s present=%.3f' % (kind, present[kind] / max(n_frames, 1)))
+    print('[agent_rel] ego OBD present=%.3f. PIE has no ego bbox.' % (n_speed / max(n_frames, 1)))
+    if width != len(names):
+        raise RuntimeError('agent_rel width %d != %d names' % (width, len(names)))
+    return sequence
 
 def attach_interactive(train, val, test, pie_path, keys=None):
     """Index once, ask which nodes, write them on all three splits.
@@ -332,7 +470,9 @@ def attach_interactive(train, val, test, pie_path, keys=None):
     print('[scene] do not also select light_color if tl_node is selected.')
     for split in (train, val, test):
         attach_scene_nodes(split, index, keys)
+        attach_agent_relations(split, index)
     print_class_gap(train, keys)
+    print('[agent_rel] attached on train, val and test. The decoder menu must still select it.')
     return train, val, test
 
 

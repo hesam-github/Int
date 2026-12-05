@@ -2285,6 +2285,9 @@ FEATURE_EFFECT = {
     'scene_critical_sw': 'copy of scene_critical plus sidewalk_rel. Do not also select scene_critical.',
     'cw_node': 'ORACLE crosswalk. Last train gap on presence ~0.52. Strong positive correlate and a shortcut.',
     'tl_node': 'ORACLE traffic light. Presence gap ~0.47. Do not also select light_color.',
+    'agent_rel': ('ORACLE relations to the closest other pedestrian, vehicle, crosswalk, '
+                  'light, sign and bus stop, plus ego speed. Not Scene-STGCN. '
+                  'Their all-class model did not beat light + crosswalk.'),
     'age_node': 'static. Last gap ~0.03. Unlikely to move recall or specificity.',
     'gender_node': 'static demographic. Weak. Do not expect crossing recall.',
     'intersection_node': 'static scene type. Can raise recall at crossing-like intersections and cut specificity there.',
@@ -2438,6 +2441,8 @@ def interactive_pick_decoder_features(beh_seq, use_visual=True):
         'motion_direction_node': ' -- whole-track annotation, may describe frames after the window',
         'cw_node': ' -- ORACLE: closest annotated crosswalk, current frame',
         'tl_node': ' -- ORACLE: closest annotated traffic light + lamp state; not with light_color',
+        'agent_rel': (' -- ORACLE 24-d relations. Own branch. Does not replace cw_node or tl_node. '
+                      'Ego speed is same-frame OBD, not a future label'),
         'motion_rel': (' -- ORACLE-derived (uses cw_node/tl_node): velocity and flow_res projected onto '
                        'cw/tl direction. Not Scene-STGCN. Zero if cw_node and tl_node were not selected'),
         'tte': ' -- *** LEAKAGE *** frames until the critical point (future). Ablation only',
@@ -2780,7 +2785,7 @@ def print_feature_diagnostics(beh_seq):
               f"std={feat_std:.4f} max|mean_pos-mean_neg|={gap:.4f}", flush=True)
         ranked.append((gap, name, float((np.abs(m).sum(1) == 0).mean())))
     ranked.sort(key=lambda item: -1.0 if item[0] != item[0] else -item[0])
-    oracle = {'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node', 'motion_rel'}
+    oracle = {'cw_node', 'tl_node', 'pd_node', 'vh_node', 'st_node', 'sg_node', 'motion_rel', 'agent_rel'}
     static_prior = {'age_node', 'gender_node', 'intersection_node', 'signalized_node',
                     'traffic_direction_node', 'num_lanes_node', 'static_attrs',
                     'designated_node', 'group_size_node'}

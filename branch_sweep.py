@@ -77,7 +77,10 @@ ARMS = [
     dict(id='cwtl_pose_scrit_sw2', star=False,
          feats=['cw_node', 'tl_node', 'pose_dyn', 'scene_critical', 'sidewalk_rel'], sidewalk='s'),
     dict(id='cwtl_pcrit', star=False, feats=['cw_node', 'tl_node', 'pose_critical'], sidewalk='n'),
+    dict(id='agent_rel', star=False, feats=['agent_rel'], sidewalk='n'),
+    dict(id='cwtl_agent', star=False, feats=['cw_node', 'tl_node', 'agent_rel'], sidewalk='n'),
 ]
+
 ARM_BY_ID = {arm['id']: arm for arm in ARMS}
 
 
@@ -485,6 +488,7 @@ ORACLE_ARMS = {
     'cwtl', 'cwtl_pose', 'cwtl_scrit', 'cwtl_pose_scrit',
     'star', 'star_pose', 'star_scrit', 'star_pose_scrit',
     'cwtl_sw2', 'star_pose_sw2', 'cwtl_pose_scrit_sw2', 'cwtl_pcrit',
+    'agent_rel', 'cwtl_agent',
 }
 
 
